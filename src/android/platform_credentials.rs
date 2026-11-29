@@ -313,7 +313,7 @@ fn process_lock(path: &Path) -> Result<fs::File> {
     }
 }
 
-pub(super) fn write(service: &str, username: &str, password: &[u8]) -> Result<()> {
+pub(crate) fn write(service: &str, username: &str, password: &[u8]) -> Result<()> {
     let _guard = STORE_LOCK.lock();
     with_env(|env| {
         let path = path(env, service)?;
@@ -333,7 +333,7 @@ pub(super) fn write(service: &str, username: &str, password: &[u8]) -> Result<()
     })
 }
 
-pub(super) fn read(service: &str) -> Result<Option<(String, Vec<u8>)>> {
+pub(crate) fn read(service: &str) -> Result<Option<(String, Vec<u8>)>> {
     let _guard = STORE_LOCK.lock();
     with_env(|env| {
         let _process_lock = process_lock(&path(env, service)?)?;
@@ -354,7 +354,7 @@ fn read_record(env: &mut Env, service: &str) -> Result<Option<(String, Vec<u8>)>
     Ok(Some(decoded?))
 }
 
-pub(super) fn delete(service: &str) -> Result<()> {
+pub(crate) fn delete(service: &str) -> Result<()> {
     delete_account(service, None)
 }
 

@@ -57,8 +57,7 @@ use gpui_wgpu::GpuContext;
 
 #[path = "platform_clipboard.rs"]
 mod platform_clipboard;
-#[path = "platform_credentials.rs"]
-mod platform_credentials;
+use super::platform_credentials;
 #[cfg(feature = "notifications")]
 #[path = "../platform_notifications.rs"]
 mod platform_notifications;

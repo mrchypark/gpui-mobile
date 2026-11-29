@@ -54,3 +54,22 @@ pub fn support_directory() -> Result<PathBuf, String> {
     // On Android, getFilesDir() is the closest equivalent to Application Support.
     documents_directory()
 }
+
+pub fn set_excluded_from_backup(path: &std::path::Path, excluded: bool) -> Result<(), String> {
+    if !path.is_dir() {
+        return Ok(());
+    }
+    let nomedia = path.join(".nomedia");
+    if excluded {
+        if !nomedia.exists() {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .open(&nomedia)
+                .map_err(|e| format!("Create {}: {e}", nomedia.display()))?;
+        }
+    } else if nomedia.exists() {
+        std::fs::remove_file(&nomedia).map_err(|e| format!("Remove {}: {e}", nomedia.display()))?;
+    }
+    Ok(())
+}

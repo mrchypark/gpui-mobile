@@ -72,3 +72,37 @@ pub fn support_directory() -> Result<PathBuf, String> {
         Err("path_provider is only available on iOS and Android".into())
     }
 }
+
+/// Marks a local file or directory as excluded from OS cloud backups (iOS) and
+/// media-scanner indexing (Android `.nomedia` marker for directories).
+pub fn set_excluded_from_backup(path: &std::path::Path, excluded: bool) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
+    #[cfg(target_os = "ios")]
+    {
+        ios::set_excluded_from_backup(path, excluded)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::set_excluded_from_backup(path, excluded)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let _ = (path, excluded);
+        Err("path_provider is only available on iOS and Android".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_excluded_from_backup_rejects_missing_path() {
+        let missing = std::env::temp_dir().join("gpui-mobile-missing-backup-path-test");
+        let _ = std::fs::remove_dir_all(&missing);
+        let _ = std::fs::remove_file(&missing);
+        assert!(set_excluded_from_backup(&missing, true).is_err());
+    }
+}

@@ -95,3 +95,9 @@ pub mod deeplink;
 
 #[cfg(feature = "microphone")]
 pub mod microphone;
+
+#[cfg(feature = "secure_storage")]
+pub mod secure_storage;
+
+#[cfg(feature = "background")]
+pub mod background;

@@ -163,6 +163,7 @@ pub mod host;
 pub mod jni;
 pub mod keyboard;
 pub mod platform;
+pub(crate) mod platform_credentials;
 pub mod platform_view;
 mod text_input;
 pub mod window;
