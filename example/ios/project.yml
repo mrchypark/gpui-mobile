@@ -82,6 +82,7 @@ targets:
           - "-framework Contacts"
           - "-framework EventKit"
           - "-framework StoreKit"
+          - "-framework LinkPresentation"
           - "-framework CoreMotion"
           - "-framework CoreBluetooth"
           - "-framework CoreLocation"

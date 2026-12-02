@@ -4,7 +4,7 @@
 
 use super::{assert_same_pixels, pixel};
 
-#[path = "../../../../gpui-fast/src/fast/rounded_clip_fixtures.rs"]
+#[path = "../../../../gpui/src/fast/rounded_clip_fixtures.rs"]
 mod fixtures;
 
 fn texture_renderer() -> crate::wgpu_renderer::WgpuHeadlessRenderer {
@@ -18,10 +18,8 @@ fn texture_renderer() -> crate::wgpu_renderer::WgpuHeadlessRenderer {
         &layouts,
         core.target_format,
         wgpu::CompositeAlphaMode::Opaque,
-        core.rendering_params.path_sample_count,
         false,
         true,
-        false,
     );
     let (instances, capacity) = crate::wgpu_renderer::WgpuRendererCore::create_instance_texture(
         device,
@@ -33,7 +31,7 @@ fn texture_renderer() -> crate::wgpu_renderer::WgpuHeadlessRenderer {
     core.resources.instance_data = instances;
     core.instance_data_capacity = capacity;
     core.instance_data_alignment = 16;
-    core.uses_webgl_instance_data = true;
+    core.uses_texture_instance_data = true;
     core.fast_frame = Default::default();
     renderer
 }
