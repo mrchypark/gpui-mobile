@@ -21,13 +21,13 @@ crate-type = ["rlib", "staticlib"]
 gpui-mobile = { path = "../.." }
 gpui = { package = "gpui-fast", version = "=0.1.20", default-features = false }
 gpui-kit = { version = "=0.12.0", default-features = false, features = ["component", "gpui-fast"] }
-ely-gpui-component = { git = "https://github.com/mrchypark/Ely-GPUI-Components", rev = "2ed80f1a91643f0979136908f600db691cb675dc", default-features = false }
+ely-gpui-component = { git = "https://github.com/mrchypark/Ely-GPUI-Components", rev = "e883082d7e2f634ab1e5f94393b776d4b6822201", default-features = false }
 # Devices cannot read Ely assets from the build machine's filesystem in debug builds.
 rust-embed = { version = "8.12", features = ["debug-embed"] }
 
 [dev-dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.20", features = ["test-support"] }
-ely-gpui-component = { git = "https://github.com/mrchypark/Ely-GPUI-Components", rev = "2ed80f1a91643f0979136908f600db691cb675dc", features = ["test-support"] }
+ely-gpui-component = { git = "https://github.com/mrchypark/Ely-GPUI-Components", rev = "e883082d7e2f634ab1e5f94393b776d4b6822201", features = ["test-support"] }
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
 
 # Cargo only honors patches at the invoking workspace root.

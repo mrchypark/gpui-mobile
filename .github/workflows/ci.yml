@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.99
+        uses: dtolnay/rust-toolchain@1.100
         with:
           components: clippy, rustfmt
 
@@ -36,8 +36,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: host-1.99-cargo-${{ hashFiles('Cargo.toml') }}
-          restore-keys: host-1.99-cargo-
+          key: host-1.100-cargo-${{ hashFiles('Cargo.toml') }}
+          restore-keys: host-1.100-cargo-
 
       - name: cargo check (host)
         run: cargo check --all-targets --features ble
@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain + iOS target
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@1.100
         with:
           targets: ${{ matrix.target }}
 
@@ -84,8 +84,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ios-1.97.1-${{ matrix.target }}-cargo-${{ hashFiles('Cargo.toml') }}
-          restore-keys: ios-1.97.1-${{ matrix.target }}-cargo-
+          key: ios-1.100-${{ matrix.target }}-cargo-${{ hashFiles('Cargo.toml') }}
+          restore-keys: ios-1.100-${{ matrix.target }}-cargo-
 
       - name: cargo check — gpui-mobile (${{ matrix.label }})
         run: cargo check --target ${{ matrix.target }} --features ble
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain + Android target
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@1.100
         with:
           targets: aarch64-linux-android
 
@@ -143,8 +143,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: android-1.97.1-cargo-${{ hashFiles('Cargo.toml') }}
-          restore-keys: android-1.97.1-cargo-
+          key: android-1.100-cargo-${{ hashFiles('Cargo.toml') }}
+          restore-keys: android-1.100-cargo-
 
       - name: cargo check — gpui-mobile (Android aarch64)
         run: cargo check --target aarch64-linux-android --features ble
@@ -164,7 +164,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install Rust toolchain + Android target
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@1.100
         with:
           targets: aarch64-linux-android
 
@@ -196,8 +196,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             example/target
-          key: android-apk-1.97.1-cargo-${{ hashFiles('example/Cargo.lock', 'example/Cargo.toml') }}
-          restore-keys: android-apk-1.97.1-cargo-
+          key: android-apk-1.100-cargo-${{ hashFiles('example/Cargo.lock', 'example/Cargo.toml') }}
+          restore-keys: android-apk-1.100-cargo-
 
       - name: Build Rust shared library via cargo-ndk
         working-directory: example
@@ -229,12 +229,9 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@1.100
         with:
           targets: aarch64-apple-ios-sim
-
-      - name: Install Rust toolchain for host check
-        run: rustup toolchain install 1.99.0 --profile minimal
 
       - name: Cache Cargo registry, git deps, and example target
         uses: actions/cache@v5
@@ -243,14 +240,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             examples/ely-integration/target
-          key: ely-1.97.1-cargo-${{ hashFiles('examples/ely-integration/Cargo.lock') }}
-          restore-keys: ely-1.97.1-cargo-
+          key: ely-1.100-cargo-${{ hashFiles('examples/ely-integration/Cargo.lock') }}
+          restore-keys: ely-1.100-cargo-
 
       - name: cargo check — Ely integration example
         working-directory: examples/ely-integration
         run: |
-          cargo +1.99.0 check --lib --locked
-          cargo +1.97.1 check --lib --locked --target aarch64-apple-ios-sim
+          cargo check --lib --locked
+          cargo check --lib --locked --target aarch64-apple-ios-sim
 
   ely-integration-android:
     name: Ely Integration Android
@@ -259,7 +256,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Install Rust toolchain + Android target
-        uses: dtolnay/rust-toolchain@1.97.1
+        uses: dtolnay/rust-toolchain@1.100
         with:
           targets: aarch64-linux-android
 
@@ -292,8 +289,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             examples/ely-integration/target
-          key: ely-android-1.97.1-cargo-${{ hashFiles('examples/ely-integration/Cargo.lock') }}
-          restore-keys: ely-android-1.97.1-cargo-
+          key: ely-android-1.100-cargo-${{ hashFiles('examples/ely-integration/Cargo.lock') }}
+          restore-keys: ely-android-1.100-cargo-
 
       - name: cargo check — Ely integration example (Android)
         working-directory: examples/ely-integration
