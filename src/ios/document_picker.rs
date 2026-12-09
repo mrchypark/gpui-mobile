@@ -107,13 +107,20 @@ unsafe extern "C" fn did_cancel(_: *mut AnyObject, _: Sel, controller: *mut AnyO
 }
 
 pub(super) fn prompt(options: PathPromptOptions) -> oneshot::Receiver<PickerResult> {
+    prompt_with_accept_types(options, &[])
+}
+
+pub(super) fn prompt_with_accept_types(
+    options: PathPromptOptions,
+    accept_types: &[String],
+) -> oneshot::Receiver<PickerResult> {
     let (sender, receiver) = oneshot::channel();
     // Platform prompts run on GPUI's foreground (UIKit main) thread.
     if PENDING.with(|pending| pending.borrow().is_some()) {
         let _ = sender.send(Err(anyhow!("A document picker is already open")));
         return receiver;
     }
-    match unsafe { create_picker(&options) } {
+    match unsafe { create_picker(&options, accept_types) } {
         Ok((picker, delegate, presenter)) => {
             let picker_ptr = Retained::as_ptr(&picker);
             PENDING.with(|pending| {
@@ -137,6 +144,7 @@ pub(super) fn prompt(options: PathPromptOptions) -> oneshot::Receiver<PickerResu
 
 unsafe fn create_picker(
     options: &PathPromptOptions,
+    accept_types: &[String],
 ) -> Result<(Retained<AnyObject>, Retained<AnyObject>, *mut AnyObject)> {
     if !options.files && !options.directories {
         return Err(anyhow!("The file prompt must allow files or directories"));
@@ -164,13 +172,7 @@ unsafe fn create_picker(
         }
         presenter = presented;
     }
-    let identifier = super::util::nsstring(if options.directories {
-        "public.folder"
-    } else {
-        "public.item"
-    });
-    let content_type: *mut AnyObject = msg_send![class!(UTType), typeWithIdentifier: identifier];
-    let types: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: content_type];
+    let types = content_types(options, accept_types);
     let picker: *mut AnyObject = msg_send![class!(UIDocumentPickerViewController), alloc];
     // Import a sandbox copy so callers can read the path asynchronously without
     // depending on a security-scoped URL's lifetime or a remote file provider.
@@ -189,4 +191,63 @@ unsafe fn create_picker(
         let _: () = msg_send![&*picker, setTitle: super::util::nsstring(prompt)];
     }
     Ok((picker, delegate, presenter))
+}
+
+unsafe fn content_types(options: &PathPromptOptions, accept_types: &[String]) -> *mut AnyObject {
+    if options.directories {
+        let identifier = super::util::nsstring("public.folder");
+        let content_type: *mut AnyObject =
+            msg_send![class!(UTType), typeWithIdentifier: identifier];
+        return msg_send![class!(NSArray), arrayWithObject: content_type];
+    }
+
+    let mut types = accept_types
+        .iter()
+        .filter_map(|accept| content_type_for_accept(accept))
+        .collect::<Vec<_>>();
+    if types.is_empty() {
+        let identifier = super::util::nsstring("public.item");
+        let content_type: *mut AnyObject =
+            msg_send![class!(UTType), typeWithIdentifier: identifier];
+        types.push(content_type);
+    }
+    msg_send![class!(NSArray), arrayWithObjects: types.as_ptr(), count: types.len()]
+}
+
+unsafe fn content_type_for_accept(accept: &str) -> Option<*mut AnyObject> {
+    let accept = accept.trim();
+    if accept.is_empty() {
+        return None;
+    }
+    let content_type: *mut AnyObject = match accept {
+        "image/*" => {
+            let identifier = super::util::nsstring("public.image");
+            msg_send![class!(UTType), typeWithIdentifier: identifier]
+        }
+        "audio/*" => {
+            let identifier = super::util::nsstring("public.audio");
+            msg_send![class!(UTType), typeWithIdentifier: identifier]
+        }
+        "video/*" => {
+            let identifier = super::util::nsstring("public.movie");
+            msg_send![class!(UTType), typeWithIdentifier: identifier]
+        }
+        "text/*" => {
+            let identifier = super::util::nsstring("public.text");
+            msg_send![class!(UTType), typeWithIdentifier: identifier]
+        }
+        _ if accept.starts_with('.') => {
+            let extension = super::util::nsstring(&accept[1..]);
+            msg_send![class!(UTType), typeWithFilenameExtension: extension]
+        }
+        _ if accept.contains('/') => {
+            let mime = super::util::nsstring(accept);
+            msg_send![class!(UTType), typeWithMIMEType: mime]
+        }
+        _ => {
+            let identifier = super::util::nsstring(accept);
+            msg_send![class!(UTType), typeWithIdentifier: identifier]
+        }
+    };
+    (!content_type.is_null()).then_some(content_type)
 }

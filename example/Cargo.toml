@@ -33,8 +33,8 @@ android_logger = "0.15"
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 
 [patch.crates-io]
-gpui-base = { path = "../vendor/gpui-base" }
-gpui-fast = { path = "../vendor/gpui-fast" }
+gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "72586e8e7d05fa11e1dcbdd57645db672ecb727b" }
+gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "0a6eb670a80a0cfe34d8018935cfa6db4bb3e5ff" }
 
 [profile.release]
 opt-level = "z"

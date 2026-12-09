@@ -140,8 +140,39 @@ pub enum MobileEvent {
         timestamp: Duration,
     },
     Insets(WindowInsets),
+    /// The system text-size category or motion preference changed.
+    ///
+    /// This event is also emitted when an iOS window registers, so the host
+    /// can synchronise its initial layout and motion state.
+    SystemPreferences(SystemPreferences),
     Lifecycle(AppLifecycle),
     Surface(SurfaceLifecycle),
+}
+
+/// System accessibility preferences that affect application layout or motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemPreferences {
+    pub dynamic_type: DynamicType,
+    pub reduce_motion: bool,
+}
+
+/// UIKit's preferred content-size categories, exposed without UIKit types.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DynamicType {
+    #[default]
+    Unspecified,
+    ExtraSmall,
+    Small,
+    Medium,
+    Large,
+    ExtraLarge,
+    ExtraExtraLarge,
+    ExtraExtraExtraLarge,
+    AccessibilityMedium,
+    AccessibilityLarge,
+    AccessibilityExtraLarge,
+    AccessibilityExtraExtraLarge,
+    AccessibilityExtraExtraExtraLarge,
 }
 
 /// Per-window pointer bookkeeping. Native IDs may be reused; GPUI touch IDs may not.
@@ -995,6 +1026,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn system_preferences_event_keeps_dynamic_type_and_motion_state() {
+        let preferences = SystemPreferences {
+            dynamic_type: DynamicType::AccessibilityExtraLarge,
+            reduce_motion: true,
+        };
+        let event = MobileEvent::SystemPreferences(preferences);
+        assert!(matches!(
+            event,
+            MobileEvent::SystemPreferences(SystemPreferences {
+                dynamic_type: DynamicType::AccessibilityExtraLarge,
+                reduce_motion: true,
+            })
+        ));
+    }
     use gpui::{point, px};
     #[test]
     fn platform_callbacks_allow_nested_delivery_and_replacement() {

@@ -16,7 +16,8 @@ mod input_traits;
 use super::events::*;
 use crate::mobile_dispatch::Callback;
 use crate::mobile_events::{
-    self, AppLifecycle, MobileEvent, MobileEventState, SurfaceLifecycle, WindowInsets,
+    self, AppLifecycle, DynamicType, MobileEvent, MobileEventState, SurfaceLifecycle,
+    SystemPreferences, WindowInsets,
 };
 use crate::momentum::{MomentumScroller, VelocityTracker};
 use gpui::{
@@ -47,6 +48,93 @@ const GPUI_WINDOW_IVAR: &str = "gpui_window_ptr";
 const IME_NATIVE_EDIT_IVAR: &str = "gpui_ime_native_edit";
 const A11Y_ADAPTER_IVAR: &str = "gpui_a11y_adapter_ptr";
 
+#[link(name = "UIKit", kind = "framework")]
+unsafe extern "C" {
+    fn UIAccessibilityIsReduceMotionEnabled() -> Bool;
+    static UIAccessibilityReduceMotionStatusDidChangeNotification: *mut AnyObject;
+}
+
+fn ios_content_type(content_type: gpui::TextInputContentType) -> Option<&'static str> {
+    use gpui::TextInputContentType;
+
+    Some(match content_type {
+        TextInputContentType::None => return None,
+        TextInputContentType::Name => "name",
+        TextInputContentType::NamePrefix => "namePrefix",
+        TextInputContentType::GivenName => "givenName",
+        TextInputContentType::MiddleName => "middleName",
+        TextInputContentType::FamilyName => "familyName",
+        TextInputContentType::NameSuffix => "nameSuffix",
+        TextInputContentType::Nickname => "nickname",
+        TextInputContentType::JobTitle => "jobTitle",
+        TextInputContentType::OrganizationName => "organizationName",
+        TextInputContentType::StreetAddress => "fullStreetAddress",
+        TextInputContentType::AddressLine1 => "streetAddressLine1",
+        TextInputContentType::AddressLine2 => "streetAddressLine2",
+        TextInputContentType::AddressCity => "addressCity",
+        TextInputContentType::AddressState => "addressState",
+        TextInputContentType::CountryName => "countryName",
+        TextInputContentType::PostalCode => "postalCode",
+        TextInputContentType::TelephoneNumber => "telephoneNumber",
+        TextInputContentType::EmailAddress => "emailAddress",
+        TextInputContentType::Url => "URL",
+        TextInputContentType::CreditCardNumber => "creditCardNumber",
+        TextInputContentType::Username => "username",
+        TextInputContentType::Password => "password",
+        TextInputContentType::NewPassword => "newPassword",
+        TextInputContentType::OneTimeCode => "oneTimeCode",
+    })
+}
+
+fn dynamic_type_from_identifier(identifier: &str) -> DynamicType {
+    match identifier {
+        "UICTContentSizeCategoryXS" => DynamicType::ExtraSmall,
+        "UICTContentSizeCategoryS" => DynamicType::Small,
+        "UICTContentSizeCategoryM" => DynamicType::Medium,
+        "UICTContentSizeCategoryL" => DynamicType::Large,
+        "UICTContentSizeCategoryXL" => DynamicType::ExtraLarge,
+        "UICTContentSizeCategoryXXL" => DynamicType::ExtraExtraLarge,
+        "UICTContentSizeCategoryXXXL" => DynamicType::ExtraExtraExtraLarge,
+        "UICTContentSizeCategoryAccessibilityM" => DynamicType::AccessibilityMedium,
+        "UICTContentSizeCategoryAccessibilityL" => DynamicType::AccessibilityLarge,
+        "UICTContentSizeCategoryAccessibilityXL" => DynamicType::AccessibilityExtraLarge,
+        "UICTContentSizeCategoryAccessibilityXXL" => DynamicType::AccessibilityExtraExtraLarge,
+        "UICTContentSizeCategoryAccessibilityXXXL" => {
+            DynamicType::AccessibilityExtraExtraExtraLarge
+        }
+        _ => DynamicType::Unspecified,
+    }
+}
+
+/// Reads the current iOS settings before a window has delivered its first
+/// [`MobileEvent::SystemPreferences`] event.
+pub fn system_preferences() -> SystemPreferences {
+    unsafe {
+        let screen: *mut AnyObject = msg_send![class!(UIScreen), mainScreen];
+        let traits: *mut AnyObject = msg_send![screen, traitCollection];
+        SystemPreferences {
+            dynamic_type: dynamic_type_from_traits(traits),
+            reduce_motion: UIAccessibilityIsReduceMotionEnabled().as_bool(),
+        }
+    }
+}
+
+unsafe fn dynamic_type_from_traits(traits: *mut AnyObject) -> DynamicType {
+    if traits.is_null() {
+        return DynamicType::Unspecified;
+    }
+    let category: *mut AnyObject = unsafe { msg_send![traits, preferredContentSizeCategory] };
+    if category.is_null() {
+        return DynamicType::Unspecified;
+    }
+    let identifier: *const i8 = unsafe { msg_send![category, UTF8String] };
+    if identifier.is_null() {
+        return DynamicType::Unspecified;
+    }
+    let identifier = unsafe { std::ffi::CStr::from_ptr(identifier) }.to_string_lossy();
+    dynamic_type_from_identifier(&identifier)
+}
+
 // UIKit may call another overridden input method while updating its document.
 // Only the outer native operation delivers to the GPUI document.
 #[allow(deprecated)]
@@ -64,7 +152,7 @@ unsafe fn inside_native_ime_edit(this: *mut AnyObject) -> bool {
 
 /// Identifies the logical text field currently represented by the one UIKit
 /// proxy. UIKit retains that proxy while GPUI replaces input handlers during
-/// painting, so only a changed focus id starts a new proxy generation.
+/// painting, so a changed focus id or read-only mode starts a new proxy generation.
 struct ProxyInputSession<F> {
     focus: Option<F>,
     generation: u64,
@@ -95,12 +183,20 @@ impl<F: PartialEq> ProxyInputSession<F> {
     fn is_current(&self, generation: u64) -> bool {
         self.generation == generation
     }
+
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
 }
 
 unsafe fn clear_proxy_context(this: *mut AnyObject, window: &IosWindowInner) {
     native_ime_edit(this, || {
         let _: () = msg_send![this, setText: ptr::null_mut::<AnyObject>()];
     });
+    invalidate_proxy_mapping(window);
+}
+
+fn invalidate_proxy_mapping(window: &IosWindowInner) {
     *window.proxy_context.borrow_mut() = None;
     window.proxy_base.set(None);
     window.proxy_mapping_valid.set(false);
@@ -169,6 +265,295 @@ unsafe fn sync_proxy_context(this: *mut AnyObject, window: &IosWindowInner, befo
         *window.proxy_text.borrow_mut() = native;
     }
     *window.proxy_context.borrow_mut() = context;
+}
+
+/// Reflect GPUI's current selection in UIKit's hidden `UITextView` proxy.
+///
+/// The proxy owns the public `UITextInput` surface (selection, copy and
+/// composition services), while GPUI owns the document. A pointer selection
+/// changes only the latter, so mirror the selected UTF-16 slice whenever the
+/// focused handler reports a selection change.
+enum SelectionSyncResult {
+    Synced,
+    CallbackUnavailable,
+    FocusLost,
+    SessionStale,
+    HandlerRejected,
+    OwnerMissing,
+    OwnerChanged,
+    SelectionMissing,
+    TextMissing,
+    CompositionActive,
+    MappingMissing,
+}
+
+const EDITABLE_PROXY_SEED_INITIAL_UTF16: usize = 1024;
+const EDITABLE_PROXY_SEED_MAX_UTF16: usize = 1024 * 1024;
+
+struct DeferredSelectionSync {
+    window: usize,
+    revision: u64,
+    generation: u64,
+    owner: Option<mobile_events::TextInputOwner>,
+    retry: bool,
+}
+
+unsafe extern "C" fn run_selection_sync(context: *mut c_void) {
+    let request = *Box::from_raw(context.cast::<DeferredSelectionSync>());
+    let Some(window) = super::ffi::window_for_handle(request.window) else {
+        return;
+    };
+    if window.closed.get() {
+        return;
+    }
+    window.selection_sync_scheduled.set(false);
+    if !window.proxy_generation_is_current(request.generation) {
+        if window.selection_sync_revision.get() != request.revision {
+            window.schedule_selection_sync();
+        }
+        return;
+    }
+    let revision = window.selection_sync_revision.get();
+    let result = sync_proxy_selection(
+        window.text_input_view,
+        &window,
+        revision,
+        request.generation,
+        request.owner,
+    );
+    if matches!(result, SelectionSyncResult::CallbackUnavailable) && !request.retry {
+        let retry = Box::into_raw(Box::new(DeferredSelectionSync {
+            retry: true,
+            ..request
+        }));
+        window.selection_sync_scheduled.set(true);
+        super::dispatcher::dispatch_async_f(
+            super::dispatcher::dispatch_get_main_queue(),
+            retry.cast(),
+            Some(run_selection_sync),
+        );
+    }
+}
+
+/// Mirror a committed GPUI selection to the UIKit proxy without replacing an
+/// editable proxy document. A read-only input mirrors its selected slice as
+/// the proxy's whole public document.
+unsafe fn sync_proxy_selection(
+    this: *mut AnyObject,
+    window: &IosWindowInner,
+    revision: u64,
+    generation: u64,
+    expected_owner: Option<mobile_events::TextInputOwner>,
+) -> SelectionSyncResult {
+    let focus_guard: Bool = msg_send![this, isFirstResponder];
+    if !focus_guard.as_bool() {
+        log::warn!(
+            "IOS_SELECTION_SYNC revision={revision} commit=true focus_guard=false callback=skipped"
+        );
+        return SelectionSyncResult::FocusLost;
+    }
+    let context = window.input_handler.call(
+        || !window.closed.get(),
+        |handler| {
+            let (accepts, owner) =
+                mobile_events::query_text_input_owner(|| handler.query_accepts_text_input());
+            if !accepts {
+                return Err(SelectionSyncResult::HandlerRejected);
+            }
+            let Some(selection) = handler.selected_text_range(false) else {
+                return Err(SelectionSyncResult::SelectionMissing);
+            };
+            let mut actual_range = None;
+            let Some(text) = handler.text_for_range(selection.range.clone(), &mut actual_range)
+            else {
+                return Err(SelectionSyncResult::TextMissing);
+            };
+            let range = actual_range.unwrap_or(selection.range);
+            // Pointer selection can leave the proxy's valid IME context window.
+            // Request bounded ranges until the handler clamps to its document.
+            // This avoids treating an unbounded request as a generic handler API.
+            let configuration = window.input_configuration.borrow();
+            let mapping_covers_selection = window.proxy_mapping_valid.get()
+                && window
+                    .proxy_context
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(mapped_owner, _)| *mapped_owner == owner)
+                && mapped_selection_location(
+                    window.proxy_base.get(),
+                    window.proxy_text.borrow().encode_utf16().count(),
+                    range.start,
+                    text.encode_utf16().count(),
+                )
+                .is_some();
+            let proxy_seed =
+                if !configuration.read_only && !configuration.secure && !mapping_covers_selection {
+                    let mut end =
+                        EDITABLE_PROXY_SEED_INITIAL_UTF16.max(range.end.saturating_add(1));
+                    let mut seed = None;
+                    while end <= EDITABLE_PROXY_SEED_MAX_UTF16 {
+                        let mut actual = None;
+                        let Some(full_text) = handler.text_for_range(0..end, &mut actual) else {
+                            break;
+                        };
+                        let Some(actual) = actual else {
+                            break;
+                        };
+                        if actual.start != 0 || actual.end != full_text.encode_utf16().count() {
+                            break;
+                        }
+                        if actual.end < end {
+                            seed = Some((actual, full_text));
+                            break;
+                        }
+                        let Some(next) = end.checked_mul(2) else {
+                            break;
+                        };
+                        end = next.min(EDITABLE_PROXY_SEED_MAX_UTF16);
+                        if end == actual.end {
+                            break;
+                        }
+                    }
+                    seed
+                } else {
+                    None
+                };
+            Ok((owner, range, text, proxy_seed))
+        },
+    );
+    let context = match context {
+        None => {
+            log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard={} callback=unavailable", focus_guard.as_bool());
+            return SelectionSyncResult::CallbackUnavailable;
+        }
+        Some(Err(result)) => {
+            log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard={} callback=delivered query={}", focus_guard.as_bool(), match result {
+                SelectionSyncResult::HandlerRejected => "rejected",
+                SelectionSyncResult::SelectionMissing => "selection-none",
+                SelectionSyncResult::TextMissing => "text-none",
+                _ => unreachable!(),
+            });
+            return result;
+        }
+        Some(Ok(context)) => context,
+    };
+    if !window.proxy_generation_is_current(generation) {
+        log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard=true callback=delivered session=stale");
+        return SelectionSyncResult::SessionStale;
+    }
+    let (owner, range, text, proxy_seed) = context;
+    let Some(owner) = owner else {
+        log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard=true callback=delivered owner=missing");
+        return SelectionSyncResult::OwnerMissing;
+    };
+    if expected_owner.is_some_and(|expected| expected != owner) {
+        log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard=true callback=delivered owner=changed");
+        return SelectionSyncResult::OwnerChanged;
+    }
+    let text_utf16 = text.encode_utf16().count();
+    let query_state = if text.is_empty() { "empty" } else { "nonempty" };
+    let marked: *mut AnyObject = msg_send![this, markedTextRange];
+    if !marked.is_null() {
+        log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard={} callback=delivered query={query_state} text_utf16={text_utf16} composition=active", focus_guard.as_bool());
+        return SelectionSyncResult::CompositionActive;
+    }
+    let read_only = window.input_configuration.borrow().read_only;
+    let selection_location = if read_only {
+        native_ime_edit(this, || {
+            let text = super::util::nsstring(&text);
+            let _: () = msg_send![this, setText: text];
+            let _: () =
+                msg_send![this, setSelectedRange: ImeRange { location: 0, length: text_utf16 }];
+        });
+        *window.proxy_context.borrow_mut() = Some((Some(owner), range.clone()));
+        window.proxy_base.set(Some(range.start));
+        window.proxy_mapping_valid.set(true);
+        *window.proxy_text.borrow_mut() = text;
+        0
+    } else {
+        let mapping = window.proxy_context.borrow().clone();
+        let mapping_valid = mapping
+            .as_ref()
+            .is_some_and(|(mapped_owner, _)| *mapped_owner == Some(owner))
+            && window.proxy_mapping_valid.get()
+            && mapped_selection_location(
+                window.proxy_base.get(),
+                window.proxy_text.borrow().encode_utf16().count(),
+                range.start,
+                text_utf16,
+            )
+            .is_some();
+        let (base, proxy_text) = if mapping_valid {
+            (window.proxy_base.get(), window.proxy_text.borrow().clone())
+        } else {
+            let Some((seed_range, seed_text)) = proxy_seed else {
+                log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard={} callback=delivered query={query_state} text_utf16={text_utf16} mapping=missing", focus_guard.as_bool());
+                return SelectionSyncResult::MappingMissing;
+            };
+            if seed_range.start != 0 {
+                return SelectionSyncResult::MappingMissing;
+            }
+            native_ime_edit(this, || {
+                let text = super::util::nsstring(&seed_text);
+                let _: () = msg_send![this, setText: text];
+            });
+            *window.proxy_context.borrow_mut() = Some((Some(owner), range.clone()));
+            window.proxy_base.set(Some(0));
+            window.proxy_mapping_valid.set(true);
+            *window.proxy_text.borrow_mut() = seed_text.clone();
+            (Some(0), seed_text)
+        };
+        let Some(location) = mapped_selection_location(
+            base,
+            proxy_text.encode_utf16().count(),
+            range.start,
+            text_utf16,
+        ) else {
+            log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard={} callback=delivered query={query_state} text_utf16={text_utf16} mapping=outside", focus_guard.as_bool());
+            return SelectionSyncResult::MappingMissing;
+        };
+        native_ime_edit(this, || {
+            let _: () =
+                msg_send![this, setSelectedRange: ImeRange { location, length: text_utf16 }];
+        });
+        location
+    };
+    if read_only && text_utf16 > 0 {
+        present_read_only_copy_menu(this, window);
+    }
+    let readback: ImeRange = msg_send![this, selectedRange];
+    if readback.location != selection_location || readback.length != text_utf16 {
+        log::warn!("IOS_SELECTION_SYNC revision={revision} commit=true focus_guard={} callback=delivered query={query_state} text_utf16={text_utf16} set_range={selection_location}:{text_utf16} readback={}:{} proxy_first_responder={}", focus_guard.as_bool(), readback.location, readback.length, focus_guard.as_bool());
+    }
+    SelectionSyncResult::Synced
+}
+
+fn mapped_selection_location(
+    base: Option<usize>,
+    proxy_utf16: usize,
+    selection_start: usize,
+    selection_utf16: usize,
+) -> Option<usize> {
+    let location = selection_start.checked_sub(base?)?;
+    (location.checked_add(selection_utf16)? <= proxy_utf16).then_some(location)
+}
+
+/// GPUI paints the selection itself, so UIKit will not infer that it should
+/// expose the public edit menu. Ask its UITextView proxy only after a real,
+/// nonempty read-only selection has been mirrored.
+unsafe fn present_read_only_copy_menu(this: *mut AnyObject, window: &IosWindowInner) {
+    let can_copy: Bool =
+        msg_send![this, canPerformAction: sel!(copy:), withSender: ptr::null_mut::<AnyObject>()];
+    if !can_copy.as_bool() {
+        return;
+    }
+    let menu: *mut AnyObject = msg_send![class!(UIMenuController), sharedMenuController];
+    if menu.is_null() {
+        return;
+    }
+    // update_ime_position keeps this direct subview at the GPUI caret bounds.
+    let rect: ObjcCGRect = msg_send![this, frame];
+    let _: () = msg_send![menu, showMenuFromView: window.view, rect: rect];
 }
 
 // Describe one whole native edit, including textStorage mutations that precede
@@ -437,7 +822,11 @@ fn register_metal_view_class() -> &'static AnyClass {
                 (!previous.is_null()).then(|| msg_send![previous, userInterfaceStyle]);
             let current_style =
                 (!current.is_null()).then(|| msg_send![current, userInterfaceStyle]);
-            if !appearance_style_changed(previous_style, current_style) {
+            let previous_dynamic_type = dynamic_type_from_traits(previous);
+            let current_dynamic_type = dynamic_type_from_traits(current);
+            let appearance_changed = appearance_style_changed(previous_style, current_style);
+            let dynamic_type_changed = previous_dynamic_type != current_dynamic_type;
+            if !appearance_changed && !dynamic_type_changed {
                 return;
             }
 
@@ -446,16 +835,21 @@ fn register_metal_view_class() -> &'static AnyClass {
             let Some(window) = super::ffi::window_for_handle(window_ptr as usize) else {
                 return;
             };
-            let delivered = window
-                .appearance_changed_callback
-                .call(|| !window.closed.get(), |callback| callback())
-                .is_some();
-            log::info!(
-                "GPUI iOS: Appearance changed - previous: {:?}, current: {:?}, delivered: {}",
-                previous_style,
-                current_style,
-                delivered
-            );
+            if appearance_changed {
+                let delivered = window
+                    .appearance_changed_callback
+                    .call(|| !window.closed.get(), |callback| callback())
+                    .is_some();
+                log::info!(
+                    "GPUI iOS: Appearance changed - previous: {:?}, current: {:?}, delivered: {}",
+                    previous_style,
+                    current_style,
+                    delivered
+                );
+            }
+            if dynamic_type_changed {
+                window.emit_system_preferences();
+            }
         }
 
         unsafe {
@@ -656,6 +1050,21 @@ fn register_text_input_view_class() -> &'static AnyClass {
             let Some(window) = super::ffi::window_for_handle(window_ptr as usize) else {
                 return;
             };
+            // Software Return is a key action. Sending it through text replacement
+            // bypasses Enter bindings, including submit and next/previous focus.
+            let utf8: *const i8 = msg_send![text, UTF8String];
+            if !utf8.is_null() && matches!(std::ffi::CStr::from_ptr(utf8).to_bytes(), b"\n" | b"\r" | b"\r\n") {
+                window.dispatch_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke {
+                        modifiers: Modifiers::default(),
+                        key: "enter".into(),
+                        key_char: None,
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                }));
+                return;
+            }
             let generation = window.proxy_generation();
             let text: *mut AnyObject = msg_send![text, retain];
             sync_proxy_context(this, &window, true);
@@ -875,6 +1284,21 @@ fn register_text_input_view_class() -> &'static AnyClass {
         unsafe extern "C" fn can_become_first_responder(_this: *mut AnyObject, _sel: Sel) -> Bool {
             Bool::YES
         }
+        unsafe extern "C" fn can_perform_action(
+            this: *mut AnyObject,
+            _sel: Sel,
+            action: Sel,
+            sender: *mut AnyObject,
+        ) -> Bool {
+            #[allow(deprecated)]
+            let handle = *(*this).get_ivar::<*mut c_void>(GPUI_WINDOW_IVAR);
+            if let Some(window) = super::ffi::window_for_handle(handle as usize) {
+                if window.input_configuration.borrow().read_only && action != sel!(copy:) {
+                    return Bool::NO;
+                }
+            }
+            msg_send![super(this, class!(UITextView)), canPerformAction: action, withSender: sender]
+        }
         unsafe extern "C" fn caret_rect(this: *mut AnyObject, _sel: Sel, _position: *mut AnyObject) -> ObjcCGRect {
             msg_send![this, bounds]
         }
@@ -900,6 +1324,11 @@ fn register_text_input_view_class() -> &'static AnyClass {
             decl.add_method(
                 sel!(canBecomeFirstResponder),
                 can_become_first_responder as unsafe extern "C" fn(*mut AnyObject, Sel) -> Bool,
+            );
+            decl.add_method(
+                sel!(canPerformAction:withSender:),
+                can_perform_action
+                    as unsafe extern "C" fn(*mut AnyObject, Sel, Sel, *mut AnyObject) -> Bool,
             );
 
         }
@@ -950,9 +1379,17 @@ enum TouchState {
     /// No active touch.
     Idle,
     /// Finger is down but hasn't moved beyond the slop threshold.
-    Pending { start_x: f32, start_y: f32 },
+    Pending {
+        start_x: f32,
+        start_y: f32,
+        started_at: std::time::Duration,
+    },
     /// Finger has moved beyond the threshold — we are scrolling.
-    Scrolling { prev_x: f32, prev_y: f32 },
+    Scrolling {
+        start: Point<Pixels>,
+        prev_x: f32,
+        prev_y: f32,
+    },
     /// A GPUI control claimed the drag before scrolling started.
     Dragging { start: Point<Pixels> },
 }
@@ -960,6 +1397,9 @@ enum TouchState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyboardOperation {
     Show(gpui::KeyboardType),
+    /// Keep the UIKit proxy focused while its empty input view suppresses the
+    /// on-screen keyboard.
+    FocusWithoutSoftKeyboard(gpui::KeyboardType),
     Hide,
 }
 
@@ -983,7 +1423,10 @@ struct KeyboardState {
 }
 
 fn replace_pending_show(state: &mut KeyboardState, keyboard_type: gpui::KeyboardType) -> bool {
-    if matches!(state.pending, Some(KeyboardOperation::Show(_))) {
+    if matches!(
+        state.pending,
+        Some(KeyboardOperation::Show(_) | KeyboardOperation::FocusWithoutSoftKeyboard(_))
+    ) {
         state.pending = Some(KeyboardOperation::Show(keyboard_type));
         true
     } else {
@@ -1043,6 +1486,8 @@ pub(crate) struct IosWindowInner {
     proxy_base: Cell<Option<usize>>,
     proxy_mapping_valid: Cell<bool>,
     proxy_text: RefCell<String>,
+    selection_sync_revision: Cell<u64>,
+    selection_sync_scheduled: Cell<bool>,
     input_configuration: RefCell<gpui::TextInputConfiguration>,
     /// VoiceOver adapter; dropped before the root view is released.
     accessibility: RefCell<Option<Box<super::accessibility::Accessibility>>>,
@@ -1118,11 +1563,50 @@ impl IosWindowInner {
         self.proxy_input_session.borrow().is_current(generation)
     }
 
+    fn schedule_selection_sync(&self) {
+        let revision = self.selection_sync_revision.get().wrapping_add(1);
+        self.selection_sync_revision.set(revision);
+        if self.selection_sync_scheduled.replace(true) {
+            return;
+        }
+        if self.handle_id.get() == 0 {
+            self.selection_sync_scheduled.set(false);
+            return;
+        }
+        let request = Box::into_raw(Box::new(DeferredSelectionSync {
+            window: self.handle_id.get(),
+            revision,
+            generation: self.proxy_generation(),
+            owner: self
+                .proxy_context
+                .borrow()
+                .as_ref()
+                .and_then(|(owner, _)| *owner),
+            retry: false,
+        }));
+        unsafe {
+            super::dispatcher::dispatch_async_f(
+                super::dispatcher::dispatch_get_main_queue(),
+                request.cast(),
+                Some(run_selection_sync),
+            );
+        }
+    }
+
     fn apply_input_configuration(&self) {
         let configuration = self.input_configuration.borrow().clone();
         let (correct, capitalize, spellcheck, action) =
             mobile_events::ios_input_traits(&configuration);
         unsafe {
+            let content_type = match ios_content_type(configuration.content_type) {
+                Some(content_type) => super::util::nsstring(content_type),
+                None => ptr::null_mut(),
+            };
+            let _: () = msg_send![self.text_input_view, setTextContentType: content_type];
+            let _: () = msg_send![
+                self.text_input_view,
+                setEditable: Bool::new(!configuration.read_only)
+            ];
             let _: () = msg_send![
                 self.text_input_view,
                 setSecureTextEntry: Bool::new(configuration.secure)
@@ -1131,8 +1615,36 @@ impl IosWindowInner {
             let _: () = msg_send![self.text_input_view, setAutocapitalizationType: capitalize];
             let _: () = msg_send![self.text_input_view, setSpellCheckingType: spellcheck];
             let _: () = msg_send![self.text_input_view, setReturnKeyType: action];
+            let input_view: *mut AnyObject = if matches!(
+                configuration.soft_keyboard,
+                gpui::SoftKeyboardPolicy::Suppress
+            ) {
+                msg_send![class!(UIView), new]
+            } else {
+                ptr::null_mut()
+            };
+            let _: () = msg_send![self.text_input_view, setInputView: input_view];
+            if !input_view.is_null() {
+                let _: () = msg_send![input_view, release];
+            }
             let _: () = msg_send![self.text_input_view, reloadInputViews];
         }
+    }
+
+    fn system_preferences(&self) -> SystemPreferences {
+        unsafe {
+            let traits: *mut AnyObject = msg_send![self.view, traitCollection];
+            SystemPreferences {
+                dynamic_type: dynamic_type_from_traits(traits),
+                reduce_motion: UIAccessibilityIsReduceMotionEnabled().as_bool(),
+            }
+        }
+    }
+
+    fn emit_system_preferences(&self) {
+        self.emit_mobile_events(vec![MobileEvent::SystemPreferences(
+            self.system_preferences(),
+        )]);
     }
 
     fn install_accessibility(&self, callbacks: gpui::A11yCallbacks) {
@@ -1206,11 +1718,13 @@ impl IosWindowInner {
         phase: gpui::TouchPhase,
         start_position: Point<Pixels>,
         position: Point<Pixels>,
+        held_for: std::time::Duration,
     ) -> bool {
         self.dispatch_input(PlatformInput::TouchDrag(gpui::TouchDragEvent {
             phase,
             start_position,
             position,
+            held_for,
         }))
     }
 
@@ -1325,10 +1839,11 @@ impl IosWindowInner {
                 gpui::TouchPhase::Cancelled,
                 start,
                 self.mouse_position.get(),
+                std::time::Duration::ZERO,
             );
-        } else if matches!(state, TouchState::Scrolling { .. }) {
+        } else if let TouchState::Scrolling { start, .. } = state {
             self.dispatch_input(PlatformInput::Scroll(gpui::ScrollEvent {
-                position: self.mouse_position.get(),
+                position: start,
                 delta: gpui::ScrollDelta::Pixels(Point::default()),
                 modifiers: self.modifiers.get(),
                 touch_phase: gpui::TouchPhase::Cancelled,
@@ -1487,6 +2002,8 @@ impl IosWindowInner {
                 proxy_base: Cell::new(None),
                 proxy_mapping_valid: Cell::new(false),
                 proxy_text: RefCell::new(String::new()),
+                selection_sync_revision: Cell::new(0),
+                selection_sync_scheduled: Cell::new(false),
                 input_configuration: RefCell::new(gpui::TextInputConfiguration::default()),
                 accessibility: RefCell::new(None),
                 keyboard_type: Cell::new(gpui::KeyboardType::Default),
@@ -1639,6 +2156,8 @@ impl IosWindowInner {
 
         // Listen for keyboard show/hide so we can expose the keyboard height.
         self.register_keyboard_observers();
+        self.register_system_preference_observer();
+        self.emit_system_preferences();
         self.sync_surface_availability();
     }
 
@@ -1666,7 +2185,16 @@ impl IosWindowInner {
                 let state = self.keyboard_state.lock();
                 keyboard_notification_applies(
                     keyboard.is_some(),
-                    state.requested_visible,
+                    state.requested_visible
+                        || (keyboard.is_some()
+                            && !matches!(state.pending, Some(KeyboardOperation::Hide))
+                            && self.input_configuration.borrow().soft_keyboard
+                                != gpui::SoftKeyboardPolicy::Suppress
+                            && {
+                                let focused: Bool =
+                                    msg_send![self.text_input_view, isFirstResponder];
+                                focused.as_bool()
+                            }),
                     state.pending,
                     state.show_barrier,
                 )
@@ -1720,11 +2248,11 @@ impl IosWindowInner {
     /// keyboard height and allow the UI to shift content above the keyboard.
     pub(crate) fn register_keyboard_observers(&self) {
         unsafe {
-            let device: *mut AnyObject = msg_send![class!(UIDevice), currentDevice];
-            let idiom: isize = msg_send![device, userInterfaceIdiom];
             let supported: bool =
                 msg_send![self.view, respondsToSelector: sel!(keyboardLayoutGuide)];
-            if idiom == 1 && supported {
+            if supported {
+                // The layout guide also tracks software-keyboard toggles and avoids
+                // transient notification frames outside the iPhone's viewport.
                 // UIKit can send input-mode notifications while installing the guide.
                 // Install it after GPUI releases its startup App borrow.
                 unsafe extern "C" fn install(handle: *mut c_void) {
@@ -1850,6 +2378,29 @@ impl IosWindowInner {
         }
     }
 
+    /// Forward the system reduced-motion notification through the public
+    /// mobile-event stream. Dynamic Type changes arrive through the root
+    /// view's `traitCollectionDidChange:` override.
+    fn register_system_preference_observer(&self) {
+        unsafe {
+            let notification_center: *mut AnyObject =
+                msg_send![class!(NSNotificationCenter), defaultCenter];
+            let window_address = self.handle_id.get();
+            let callback = block2::RcBlock::new(move |_: *mut AnyObject| {
+                if let Some(window) = super::ffi::window_for_handle(window_address) {
+                    window.emit_system_preferences();
+                }
+            });
+            let observer: *mut AnyObject = msg_send![notification_center,
+                addObserverForName: UIAccessibilityReduceMotionStatusDidChangeNotification,
+                object: ptr::null_mut::<AnyObject>(),
+                queue: ptr::null_mut::<AnyObject>(),
+                usingBlock: &*callback
+            ];
+            self.keyboard_observers.borrow_mut().push(observer);
+        }
+    }
+
     /// Handle a touch event from UIKit.
     ///
     /// Uses a state machine to distinguish **taps** from **drag gestures**:
@@ -1935,6 +2486,7 @@ impl IosWindowInner {
                 ts = TouchState::Pending {
                     start_x: logical_x,
                     start_y: logical_y,
+                    started_at: timestamp,
                 };
                 // Do NOT emit MouseDown here — wait until we know whether
                 // this is a tap or a scroll.  Emitting MouseDown immediately
@@ -1954,7 +2506,11 @@ impl IosWindowInner {
                     .record(logical_x, logical_y);
 
                 match ts {
-                    TouchState::Pending { start_x, start_y } => {
+                    TouchState::Pending {
+                        start_x,
+                        start_y,
+                        started_at,
+                    } => {
                         let dx = logical_x - start_x;
                         let dy = logical_y - start_y;
                         let distance = (dx * dx + dy * dy).sqrt();
@@ -1966,6 +2522,7 @@ impl IosWindowInner {
                                 gpui::TouchPhase::Started,
                                 start,
                                 position,
+                                timestamp.saturating_sub(started_at),
                             );
                             if claimed || !self.touch_pressed.get() {
                                 return;
@@ -1973,11 +2530,12 @@ impl IosWindowInner {
                             // Promote to scrolling — emit the first scroll
                             // delta from the start position.
                             ts = TouchState::Scrolling {
+                                start,
                                 prev_x: logical_x,
                                 prev_y: logical_y,
                             };
                             emit(PlatformInput::Scroll(gpui::ScrollEvent {
-                                position,
+                                position: start,
                                 delta: gpui::ScrollDelta::Pixels(gpui::point(
                                     gpui::px(dx),
                                     gpui::px(dy),
@@ -1996,16 +2554,21 @@ impl IosWindowInner {
                             pressed_button: Some(gpui::MouseButton::Left),
                         }));
                     }
-                    TouchState::Scrolling { prev_x, prev_y } => {
+                    TouchState::Scrolling {
+                        start,
+                        prev_x,
+                        prev_y,
+                    } => {
                         let dx = logical_x - prev_x;
                         let dy = logical_y - prev_y;
                         ts = TouchState::Scrolling {
+                            start,
                             prev_x: logical_x,
                             prev_y: logical_y,
                         };
                         // Scroll event for scrollable containers.
                         emit(PlatformInput::Scroll(gpui::ScrollEvent {
-                            position,
+                            position: start,
                             delta: gpui::ScrollDelta::Pixels(gpui::point(
                                 gpui::px(dx),
                                 gpui::px(dy),
@@ -2022,7 +2585,12 @@ impl IosWindowInner {
                         }));
                     }
                     TouchState::Dragging { start } => {
-                        self.dispatch_touch_drag(gpui::TouchPhase::Moved, start, position);
+                        self.dispatch_touch_drag(
+                            gpui::TouchPhase::Moved,
+                            start,
+                            position,
+                            std::time::Duration::ZERO,
+                        );
                         return;
                     }
                     TouchState::Idle => {
@@ -2034,7 +2602,9 @@ impl IosWindowInner {
             UITouchPhase::Ended => {
                 self.touch_pressed.set(false);
                 match ts {
-                    TouchState::Pending { start_x, start_y } => {
+                    TouchState::Pending {
+                        start_x, start_y, ..
+                    } => {
                         // Finger lifted without exceeding slop → tap.
                         // Emit MouseDown + MouseUp together at the original
                         // down position so hit-testing matches the initial
@@ -2055,12 +2625,16 @@ impl IosWindowInner {
                             click_count: tap_count as usize,
                         }));
                     }
-                    TouchState::Scrolling { prev_x, prev_y } => {
+                    TouchState::Scrolling {
+                        start,
+                        prev_x,
+                        prev_y,
+                    } => {
                         // End the active touch-scroll gesture.
                         let dx = logical_x - prev_x;
                         let dy = logical_y - prev_y;
                         emit(PlatformInput::Scroll(gpui::ScrollEvent {
-                            position,
+                            position: start,
                             delta: gpui::ScrollDelta::Pixels(gpui::point(
                                 gpui::px(dx),
                                 gpui::px(dy),
@@ -2086,16 +2660,24 @@ impl IosWindowInner {
                         // threshold.
                         let (vx, vy) = self.velocity_tracker.borrow().velocity();
                         self.velocity_tracker.borrow_mut().reset();
-                        self.momentum_scroller
-                            .borrow_mut()
-                            .fling(vx, vy, logical_x, logical_y);
+                        self.momentum_scroller.borrow_mut().fling(
+                            vx,
+                            vy,
+                            start.x.into(),
+                            start.y.into(),
+                        );
                         if self.momentum_scroller.borrow().is_active() {
                             self.frame_demand.wake();
                         }
                     }
                     TouchState::Dragging { start } => {
                         self.touch_state.set(TouchState::Idle);
-                        self.dispatch_touch_drag(gpui::TouchPhase::Ended, start, position);
+                        self.dispatch_touch_drag(
+                            gpui::TouchPhase::Ended,
+                            start,
+                            position,
+                            std::time::Duration::ZERO,
+                        );
                         self.clear_touch_hover();
                         return;
                     }
@@ -2219,8 +2801,15 @@ impl IosWindowInner {
         if self.closed.get() || self.text_input_view.is_null() {
             return;
         }
-        log::info!("GPUI iOS: Showing keyboard (type={:?})", keyboard_type);
-        let operation = KeyboardOperation::Show(keyboard_type);
+        let operation = if matches!(
+            self.input_configuration.borrow().soft_keyboard,
+            gpui::SoftKeyboardPolicy::Suppress
+        ) {
+            KeyboardOperation::FocusWithoutSoftKeyboard(keyboard_type)
+        } else {
+            KeyboardOperation::Show(keyboard_type)
+        };
+        log::info!("GPUI iOS: Text input focus request ({operation:?})");
         if self.keyboard_state.lock().pending != Some(operation) {
             self.schedule_keyboard_operation(operation);
         }
@@ -2623,6 +3212,13 @@ unsafe extern "C" fn run_deferred_keyboard_request(context: *mut c_void) {
                     let _: Bool = msg_send![window.text_input_view, becomeFirstResponder];
                 }
             }
+            KeyboardOperation::FocusWithoutSoftKeyboard(keyboard_type) => {
+                window.keyboard_type.set(keyboard_type);
+                let _: () = msg_send![window.text_input_view,
+                    setKeyboardType: mobile_events::ios_keyboard_type(keyboard_type)];
+                window.apply_input_configuration();
+                let _: Bool = msg_send![window.text_input_view, becomeFirstResponder];
+            }
             KeyboardOperation::Hide => {
                 let _: Bool = msg_send![window.text_input_view, resignFirstResponder];
             }
@@ -2818,6 +3414,13 @@ impl PlatformWindow for IosWindow {
             unsafe { clear_proxy_context(self.text_input_view, self) };
         }
         self.input_handler.set(Some(input_handler));
+        if focus_changed && !self.closed.get() && !self.text_input_view.is_null() {
+            let first_responder: Bool =
+                unsafe { msg_send![self.text_input_view, isFirstResponder] };
+            if first_responder.as_bool() {
+                self.schedule_selection_sync();
+            }
+        }
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
@@ -2828,9 +3431,17 @@ impl PlatformWindow for IosWindow {
         if *self.input_configuration.borrow() == configuration {
             return;
         }
+        let read_only_changed =
+            self.input_configuration.borrow().read_only != configuration.read_only;
         let keyboard_type = configuration.keyboard_type;
         self.keyboard_type.set(keyboard_type);
         *self.input_configuration.borrow_mut() = configuration;
+        if read_only_changed {
+            self.proxy_input_session.borrow_mut().invalidate();
+            // Preserve marked text. A deferred selection must not reuse a mapping
+            // from the other editability mode.
+            invalidate_proxy_mapping(self);
+        }
         if !self.closed.get() {
             let native_type = mobile_events::ios_keyboard_type(keyboard_type);
             unsafe {
@@ -2842,8 +3453,11 @@ impl PlatformWindow for IosWindow {
                 replace_pending_show(&mut state, keyboard_type)
             };
             if replace {
-                self.schedule_keyboard_operation(KeyboardOperation::Show(keyboard_type));
+                self.show_keyboard_with_type(keyboard_type);
             }
+        }
+        if read_only_changed {
+            self.schedule_selection_sync();
         }
     }
 
@@ -3128,6 +3742,7 @@ impl PlatformWindow for IosWindow {
         match change {
             gpui::TextInputStateChange::FocusGained => {
                 self.show_keyboard_with_type(self.keyboard_type.get());
+                self.schedule_selection_sync();
             }
             gpui::TextInputStateChange::FocusLost => {
                 if self.proxy_input_session.borrow_mut().set_focus(None) {
@@ -3135,8 +3750,8 @@ impl PlatformWindow for IosWindow {
                 }
                 self.hide_keyboard();
             }
-            gpui::TextInputStateChange::SelectionChanged
-            | gpui::TextInputStateChange::ContentChanged => {}
+            gpui::TextInputStateChange::SelectionChanged => self.schedule_selection_sync(),
+            gpui::TextInputStateChange::ContentChanged => {}
         }
     }
 
@@ -3249,8 +3864,9 @@ mod tests {
     use std::cell::Cell;
 
     use super::{
-        appearance_style_changed, edge_attached_keyboard_insets, keyboard_notification_applies,
-        keyboard_show_plan, replace_pending_show, step_pinch_delta, KeyboardOperation,
+        appearance_style_changed, dynamic_type_from_identifier, edge_attached_keyboard_insets,
+        ios_content_type, keyboard_notification_applies, keyboard_show_plan,
+        mapped_selection_location, replace_pending_show, step_pinch_delta, KeyboardOperation,
         KeyboardShowPlan, KeyboardState, ProxyInputSession,
     };
 
@@ -3341,6 +3957,31 @@ mod tests {
     }
 
     #[test]
+    fn maps_shared_input_hints_to_uikit_identifiers() {
+        assert_eq!(
+            ios_content_type(gpui::TextInputContentType::EmailAddress),
+            Some("emailAddress")
+        );
+        assert_eq!(
+            ios_content_type(gpui::TextInputContentType::OneTimeCode),
+            Some("oneTimeCode")
+        );
+        assert_eq!(ios_content_type(gpui::TextInputContentType::None), None);
+    }
+
+    #[test]
+    fn maps_uikit_dynamic_type_identifiers() {
+        assert_eq!(
+            dynamic_type_from_identifier("UICTContentSizeCategoryAccessibilityXL"),
+            crate::mobile_events::DynamicType::AccessibilityExtraLarge
+        );
+        assert_eq!(
+            dynamic_type_from_identifier("unknown"),
+            crate::mobile_events::DynamicType::Unspecified
+        );
+    }
+
+    #[test]
     fn composition_from_a_is_rejected_after_a_to_b_to_a_focus_switch() {
         let mut proxy = ProxyInputSession::new();
 
@@ -3362,6 +4003,20 @@ mod tests {
 
         assert!(proxy.set_focus(None));
         assert!(!proxy.is_current(returned_to_a));
+    }
+
+    #[test]
+    fn editable_selection_requires_a_valid_proxy_mapping() {
+        // Typing at the end can leave only "x" mapped at document offset 16.
+        assert_eq!(mapped_selection_location(Some(16), 1, 0, 6), None);
+        assert_eq!(mapped_selection_location(Some(0), 17, 0, 6), Some(0));
+        assert_eq!(mapped_selection_location(Some(10), 8, 12, 3), Some(2));
+        assert_eq!(mapped_selection_location(Some(10), 8, 9, 1), None);
+        assert_eq!(mapped_selection_location(Some(10), 8, 16, 3), None);
+        assert_eq!(
+            mapped_selection_location(Some(usize::MAX), 1, usize::MAX, 2),
+            None
+        );
     }
 
     #[test]

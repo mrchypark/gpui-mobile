@@ -1,6 +1,11 @@
 //! Concrete UITextInputTraits accessors for the GPUI insertion proxy.
+use objc2::ffi::{
+    objc_getAssociatedObject, objc_setAssociatedObject, OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+};
 use objc2::runtime::{AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{msg_send, sel};
+
+static CONTENT_TYPE_KEY: u8 = 0;
 
 pub(super) fn register(decl: &mut ClassBuilder) {
     // UIKit may forward these protocol properties rather than expose methods
@@ -52,6 +57,33 @@ pub(super) fn register(decl: &mut ClassBuilder) {
         returnKeyType,
         setReturnKeyType
     );
+
+    // Associated objects retain the NSString and release it when the proxy dies.
+    unsafe extern "C" fn content_type(this: *mut AnyObject, _: Sel) -> *mut AnyObject {
+        unsafe {
+            objc_getAssociatedObject(this, (&CONTENT_TYPE_KEY as *const u8).cast()).cast_mut()
+        }
+    }
+    unsafe extern "C" fn set_content_type(this: *mut AnyObject, _: Sel, value: *mut AnyObject) {
+        unsafe {
+            objc_setAssociatedObject(
+                this,
+                (&CONTENT_TYPE_KEY as *const u8).cast(),
+                value,
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+            )
+        };
+    }
+    unsafe {
+        decl.add_method(
+            sel!(textContentType),
+            content_type as unsafe extern "C" fn(*mut AnyObject, Sel) -> *mut AnyObject,
+        );
+        decl.add_method(
+            sel!(setTextContentType:),
+            set_content_type as unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject),
+        );
+    }
 
     // UITextView does not implement the UITextField secure-text property. Own
     // both selectors so keyboard configuration updates and live proxy checks
@@ -105,6 +137,13 @@ pub(super) unsafe fn verify_live_proxy(view: *mut AnyObject) {
         }};
     }
     check!(keyboardType, setKeyboardType, 0_isize, 7_isize);
+    let original: *mut AnyObject = unsafe { msg_send![view, textContentType] };
+    assert!(original.is_null());
+    let username = unsafe { crate::ios::util::nsstring("username") };
+    let _: () = unsafe { msg_send![view, setTextContentType: username] };
+    let actual: *mut AnyObject = unsafe { msg_send![view, textContentType] };
+    assert_eq!(actual, username, "textContentType round trip");
+    let _: () = unsafe { msg_send![view, setTextContentType: original] };
     let has_secure_getter: Bool =
         unsafe { msg_send![view, respondsToSelector: sel!(isSecureTextEntry)] };
     assert!(
@@ -132,5 +171,5 @@ pub(super) unsafe fn verify_live_proxy(view: *mut AnyObject) {
     );
     check!(spellCheckingType, setSpellCheckingType, 0_isize, 2_isize);
     check!(returnKeyType, setReturnKeyType, 0_isize, 9_isize);
-    eprintln!("IOS_INPUT_TRAITS_LIVE_PROXY PASS (six checked setter/getter round-trips)");
+    eprintln!("IOS_INPUT_TRAITS_LIVE_PROXY PASS (seven checked setter/getter round-trips)");
 }

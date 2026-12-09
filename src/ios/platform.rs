@@ -335,15 +335,7 @@ impl Platform for IosPlatform {
         &self,
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
-        let (tx, rx) = oneshot::channel();
-        #[cfg(feature = "file_selector")]
-        crate::packages::file_selector::prompt_paths_nonblocking(options, tx);
-        #[cfg(not(feature = "file_selector"))]
-        {
-            let _ = options;
-            let _ = tx.send(Err(anyhow!("file_selector feature disabled")));
-        }
-        rx
+        super::file_picker::prompt(options)
     }
 
     fn prompt_for_new_path(
@@ -382,10 +374,11 @@ impl Platform for IosPlatform {
             .detach();
     }
     #[cfg(feature = "notifications")]
-    fn dismiss_system_notification(&self, tag: &str) {
+    fn dismiss_system_notification(&self, tag: &str) -> gpui::Task<()> {
         if let Err(error) = crate::packages::notifications::dismiss_system_notification(tag) {
             log::warn!("Notification dismissal failed: {error}");
         }
+        gpui::Task::ready(())
     }
     #[cfg(feature = "notifications")]
     fn on_system_notification_response(

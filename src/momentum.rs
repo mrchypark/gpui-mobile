@@ -494,6 +494,7 @@ mod tests {
             match scroller.step() {
                 Some(delta) => {
                     assert!(delta.dy >= 0.0, "dy should be >= 0, got {}", delta.dy);
+                    assert_eq!((delta.position_x, delta.position_y), (100.0, 100.0));
                     deltas.push(delta.dy);
                     total_dy += delta.dy;
                     frame_count += 1;
