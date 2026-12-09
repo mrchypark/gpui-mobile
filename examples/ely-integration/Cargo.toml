@@ -33,10 +33,7 @@ naga = { version = "=30.0.1", features = ["wgsl-in"] }
 # Cargo only honors patches at the invoking workspace root.
 [patch.crates-io]
 gpui-base = { path = "../../vendor/gpui-base" }
-gpui-component = { path = "../../vendor/gpui-component" }
 gpui-fast = { path = "../../vendor/gpui-fast" }
-gpui-fast-wgpu = { path = "../../vendor/gpui-fast-wgpu" }
-gpui-fast-macos = { path = "../../vendor/gpui-fast-macos" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }

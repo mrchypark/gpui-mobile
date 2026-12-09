@@ -2828,6 +2828,8 @@ dependencies = [
 [[package]]
 name = "gpui-fast-macos"
 version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7f699143f8229ff718cf041d7bdf83920b7918d4ee205331f72faa88702489f"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_macos",
@@ -2939,6 +2941,8 @@ dependencies = [
 [[package]]
 name = "gpui-fast-wgpu"
 version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4eae5509a5171f8291ebcf4d9821dba934be2b6604b0747ff8b79119f2b410bd"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -10266,7 +10270,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow 1.0.5",
 ]
-
-[[patch.unused]]
-name = "gpui-component"
-version = "0.9.1"

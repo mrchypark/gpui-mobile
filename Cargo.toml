@@ -145,7 +145,6 @@ gpui = { package = "gpui-fast", version = "=0.1.20", default-features = false, f
 # from published packages. Git consumers must repeat these patches.
 [patch.crates-io]
 gpui-fast = { path = "vendor/gpui-fast" }
-gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 
