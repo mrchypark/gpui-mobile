@@ -3343,7 +3343,6 @@ mod tests {
         assert_eq!(state.applied, Some(navigation_dark));
         assert_eq!(claim_chrome_style(&mut state, navigation_dark), None);
     }
-
     #[test]
     fn hiding_preserves_configured_keyboard_type_and_secure_state() {
         let _guard = IME_STATE_LOCK.lock().unwrap();
