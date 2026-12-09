@@ -93,8 +93,8 @@ core-text           = "=21.0.0"
 uuid                = { version = "1", features = ["v4", "v5"] }
 block2              = "0.6"
 libc                = "=0.2.191"
-# VoiceOver: bridges GPUI's accesskit 0.24 tree to UIKit accessibility elements.
-accesskit_ios       = "=0.1.2"
+# VoiceOver: bridges GPUI's accesskit 0.25 tree to UIKit accessibility elements.
+accesskit_ios       = "=0.3.0"
 
 # wgpu renderer (Metal backend on iOS/Android)
 gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.20", features = ["font-kit"] }
@@ -126,8 +126,8 @@ android-activity = { version = "0.6.1", features = ["native-activity"] }
 # Logging to logcat
 android_logger = "0.15"
 
-# TalkBack: exposes GPUI's AccessKit tree (accesskit 0.24, as gpui).
-accesskit_android = { version = "0.7.5", features = ["embedded-dex"] }
+# TalkBack: exposes GPUI's AccessKit tree (accesskit 0.25, as gpui).
+accesskit_android = { version = "0.10.0", features = ["embedded-dex"] }
 
 # wgpu renderer (Vulkan backend on Android)
 gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.20" }
@@ -144,8 +144,7 @@ gpui = { package = "gpui-fast", version = "=0.1.20", default-features = false, f
 # Cargo applies patches only from the application workspace root, and omits them
 # from published packages. Git consumers must repeat these patches.
 [patch.crates-io]
-gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "0a6eb670a80a0cfe34d8018935cfa6db4bb3e5ff" }
-accesskit_ios = { git = "https://github.com/mrchypark/accesskit", rev = "09545b5275a31f4e0b85d66b2890ec34d4deeebf" }
+gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "b2358b4b117a8dc11eab0af7126ea42de9b8e949" }
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 
