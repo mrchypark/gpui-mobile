@@ -29,8 +29,10 @@ use std::{
 
 use super::accesskit_adapter::InjectingAdapter;
 use accesskit_android::jni::{
-    objects::{GlobalRef, JObject, JString},
-    JNIEnv, JavaVM,
+    jni_sig, jni_str,
+    objects::{JObject, JString},
+    refs::Global,
+    Env, JavaVM,
 };
 use gpui::{
     accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate},
@@ -43,7 +45,7 @@ static BRIDGE: Mutex<Option<Bridge>> = Mutex::new(None);
 static VM: OnceLock<JavaVM> = OnceLock::new();
 
 /// `android.view.accessibility.AccessibilityManager`, one per process.
-static MANAGER: OnceLock<GlobalRef> = OnceLock::new();
+static MANAGER: OnceLock<Global<JObject<'static>>> = OnceLock::new();
 
 /// `android.R.id.content`.
 const CONTENT_VIEW_ID: i32 = 0x0102_0002;
@@ -56,7 +58,7 @@ struct Bridge {
 struct Adapter {
     inner: ManuallyDrop<InjectingAdapter>,
     /// The Activity whose view `inner` is on.
-    activity: GlobalRef,
+    activity: Global<JObject<'static>>,
 }
 
 impl Drop for Adapter {
@@ -133,8 +135,10 @@ pub(super) fn update(callbacks: &Handlers, tree: TreeUpdate) {
     if enabled {
         in_local_frame(|| adapter.inner.update_if_active(|| tree));
         // Raising events calls into Java; don't leave its exception to the next caller.
-        if let Ok(mut env) = vm().and_then(|vm| vm.get_env().map_err(|e| e.to_string())) {
-            let _ = clear_exception(&mut env, Ok(()));
+        if let Ok(vm) = vm() {
+            let _ = vm.attach_current_thread(|env| -> accesskit_android::jni::errors::Result<()> {
+                clear_exception(env, Ok(()))
+            });
         }
         return;
     }
@@ -211,11 +215,11 @@ fn is_accessibility_enabled() -> bool {
     let (Some(vm), Some(manager)) = (VM.get(), MANAGER.get()) else {
         return false;
     };
-    let enabled = vm.get_env().and_then(|mut env| {
+    let enabled = vm.attach_current_thread(|env| {
         let enabled = env
-            .call_method(manager, "isEnabled", "()Z", &[])
+            .call_method(manager, jni_str!("isEnabled"), jni_sig!("()Z"), &[])
             .and_then(|value| value.z());
-        clear_exception(&mut env, enabled)
+        clear_exception(env, enabled)
     });
     enabled.unwrap_or_else(|err| {
         log::warn!("accessibility: AccessibilityManager.isEnabled failed: {err}");
@@ -232,7 +236,7 @@ fn vm() -> Result<&'static JavaVM, String> {
         return Err("JavaVM not available".into());
     }
     // SAFETY: the pointer comes from the running JVM, which lives as long as the process.
-    let vm = unsafe { JavaVM::from_raw(vm.cast()) }.map_err(|e| e.to_string())?;
+    let vm = unsafe { JavaVM::from_raw(vm.cast()) };
     Ok(VM.get_or_init(|| vm))
 }
 
@@ -240,30 +244,32 @@ fn vm() -> Result<&'static JavaVM, String> {
 /// in every update and drop and never deletes them, and the GPUI thread stays attached,
 /// so they would pile up and keep old views alive.
 fn in_local_frame<T>(f: impl FnOnce() -> T) -> T {
-    // On a thread that is not attached, `accesskit_android` attaches only for the call,
-    // and detaching frees them.
-    let Some(env) = VM.get().and_then(|vm| vm.get_env().ok()) else {
+    let Some(vm) = VM.get() else {
         return f();
     };
-    if env.push_local_frame(16).is_err() {
-        return f();
+    let mut f = Some(f);
+    match vm.attach_current_thread(|env| {
+        env.with_local_frame(16, |_env| {
+            Ok::<T, accesskit_android::jni::errors::Error>((f.take().expect("called once"))())
+        })
+    }) {
+        Ok(value) => value,
+        Err(_) => match f.take() {
+            Some(f) => f(),
+            None => unreachable!("closure already consumed"),
+        },
     }
-    let value = f();
-    // SAFETY: no local reference from inside the frame is used after it.
-    let _ = unsafe { env.pop_local_frame(&JObject::null()) };
-    value
 }
 
-/// `accesskit_android`'s jni 0.21 returns an error for a Java exception but leaves it
-/// pending, and no further JNI call is allowed until it is cleared. Clear it (after
-/// logging it) so it does not surface in the next, unrelated call on this thread.
+/// Clear any pending Java exception after logging it so it does not surface in
+/// the next, unrelated call on this thread.
 fn clear_exception<T>(
-    env: &mut JNIEnv,
+    env: &mut Env,
     result: accesskit_android::jni::errors::Result<T>,
 ) -> accesskit_android::jni::errors::Result<T> {
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_describe();
-        let _ = env.exception_clear();
+    if env.exception_check() {
+        env.exception_describe();
+        env.exception_clear();
     }
     result
 }
@@ -271,7 +277,7 @@ fn clear_exception<T>(
 /// The class of `view`'s accessibility delegate, unless it has none or it is an earlier
 /// adapter's (whose removal is queued ahead of the new one on the UI thread).
 fn foreign_delegate(
-    env: &mut JNIEnv,
+    env: &mut Env,
     view: &JObject,
 ) -> accesskit_android::jni::errors::Result<Option<String>> {
     let delegate = super::accesskit_adapter::get_accessibility_delegate(env, view)?;
@@ -279,37 +285,52 @@ fn foreign_delegate(
         return Ok(None);
     }
     let class = env
-        .call_method(&delegate, "getClass", "()Ljava/lang/Class;", &[])?
+        .call_method(
+            &delegate,
+            jni_str!("getClass"),
+            jni_sig!("()Ljava/lang/Class;"),
+            &[],
+        )?
         .l()?;
     let name = env
-        .call_method(&class, "getName", "()Ljava/lang/String;", &[])?
+        .call_method(
+            &class,
+            jni_str!("getName"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?
         .l()?;
-    let name: String = env.get_string(&JString::from(name))?.into();
+    let name: String = env.cast_local::<JString>(name)?.to_string();
     Ok((name != "dev.accesskit.android.Delegate").then_some(name))
 }
 
 fn accessibility_manager(
-    env: &mut JNIEnv,
+    env: &mut Env,
     view: &JObject,
-) -> accesskit_android::jni::errors::Result<GlobalRef> {
+) -> accesskit_android::jni::errors::Result<Global<JObject<'static>>> {
     let context = env
-        .call_method(view, "getContext", "()Landroid/content/Context;", &[])?
+        .call_method(
+            view,
+            jni_str!("getContext"),
+            jni_sig!("()Landroid/content/Context;"),
+            &[],
+        )?
         .l()?;
     let name = env.new_string("accessibility")?;
     let manager = env
         .call_method(
             &context,
-            "getSystemService",
-            "(Ljava/lang/String;)Ljava/lang/Object;",
+            jni_str!("getSystemService"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
             &[(&name).into()],
         )?
         .l()?;
     env.new_global_ref(manager)
 }
 
-/// Run `f` with the window's own Activity, on this thread's (permanently attached) env.
+/// Run `f` with the window's own Activity, on this thread's env.
 fn with_activity<T>(
-    f: impl FnOnce(&mut JNIEnv, &JObject) -> accesskit_android::jni::errors::Result<Result<T, String>>,
+    f: impl FnOnce(&mut Env, &JObject) -> accesskit_android::jni::errors::Result<Result<T, String>>,
 ) -> Result<T, String> {
     let app = super::jni::android_app().ok_or_else(|| "Activity not available".to_string())?;
     with_raw_activity(app.activity_as_ptr(), f)
@@ -317,40 +338,49 @@ fn with_activity<T>(
 
 fn with_raw_activity<T>(
     activity: *mut std::ffi::c_void,
-    f: impl FnOnce(&mut JNIEnv, &JObject) -> accesskit_android::jni::errors::Result<Result<T, String>>,
+    f: impl FnOnce(&mut Env, &JObject) -> accesskit_android::jni::errors::Result<Result<T, String>>,
 ) -> Result<T, String> {
     if activity.is_null() {
         return Err("Activity not available".into());
     }
     let vm = vm()?;
-    // SAFETY: `super::jni` keeps the Activity global reference alive for this call.
-    let activity = unsafe { JObject::from_raw(activity.cast()) };
-    // `InjectingAdapter::update_if_active` expects the calling thread to stay attached.
-    let mut env = vm
-        .attach_current_thread_permanently()
-        .map_err(|e| e.to_string())?;
-    let result = env.with_local_frame(8, |env| f(env, &activity));
-    clear_exception(&mut env, result).map_err(|e| e.to_string())?
+    let result = vm.attach_current_thread(|env| {
+        // SAFETY: `super::jni` keeps the Activity global reference alive for this call.
+        let activity = unsafe { JObject::from_raw(env, activity.cast()) };
+        let res = env.with_local_frame(8, |env| f(env, &activity));
+        clear_exception(env, res)
+    });
+    result.map_err(|e| e.to_string())?
 }
 
 /// The `View` that lines up with GPUI's surface; null if the Activity has none yet.
 fn host_view<'local>(
-    env: &mut JNIEnv<'local>,
+    env: &mut Env<'local>,
     activity: &JObject,
 ) -> accesskit_android::jni::errors::Result<JObject<'local>> {
     let window = env
-        .call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?
+        .call_method(
+            activity,
+            jni_str!("getWindow"),
+            jni_sig!("()Landroid/view/Window;"),
+            &[],
+        )?
         .l()?;
     let view = env
-        .call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?
+        .call_method(
+            &window,
+            jni_str!("getDecorView"),
+            jni_sig!("()Landroid/view/View;"),
+            &[],
+        )?
         .l()?;
     if super::jni::android_app().is_some() {
         return Ok(view);
     }
     env.call_method(
         &view,
-        "findViewById",
-        "(I)Landroid/view/View;",
+        jni_str!("findViewById"),
+        jni_sig!("(I)Landroid/view/View;"),
         &[CONTENT_VIEW_ID.into()],
     )?
     .l()

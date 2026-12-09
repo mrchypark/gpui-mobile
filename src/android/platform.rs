@@ -1812,10 +1812,11 @@ impl Platform for AndroidPlatform {
         }
     }
     #[cfg(feature = "notifications")]
-    fn dismiss_system_notification(&self, tag: &str) {
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         if let Err(error) = crate::packages::notifications::dismiss_system_notification(tag) {
             log::warn!("Notification dismissal failed: {error}");
         }
+        Task::ready(())
     }
     #[cfg(feature = "notifications")]
     fn on_system_notification_response(
@@ -2220,7 +2221,7 @@ impl Platform for SharedPlatform {
         <AndroidPlatform as Platform>::show_system_notification(&self.0, notification)
     }
     #[cfg(feature = "notifications")]
-    fn dismiss_system_notification(&self, tag: &str) {
+    fn dismiss_system_notification(&self, tag: &str) -> Task<()> {
         <AndroidPlatform as Platform>::dismiss_system_notification(&self.0, tag)
     }
     #[cfg(feature = "notifications")]

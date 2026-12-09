@@ -1,11 +1,11 @@
-//! AccessKit Android 0.7.5 injection layer with compatibility fixes.
+//! AccessKit Android injection layer with compatibility fixes.
 //!
-//! Derived from https://github.com/AccessKit/accesskit (0.7.5).
+//! Derived from https://github.com/AccessKit/accesskit (`accesskit_android` 0.10.0).
 //! Uses the public adapter/tree APIs so publishing gpui-mobile retains the fixes.
 //! Changes: API 26–28 delegate lookup, UI-thread event enablement check (upstream
 //! c4e9eeb), framework class-loader parent on Android 8/9, and preservation of
 //! foreign delegates during removal. The unchanged embedded dex and Java source
-//! are from the accesskit_android 0.7.5 crates.io release.
+//! are from the accesskit_android crates.io release.
 
 // Copyright 2025 The AccessKit Authors. All rights reserved.
 // Licensed under the Apache License, Version 2.0 (found in
@@ -20,23 +20,23 @@
 
 use accesskit_android::jni::{
     errors::Result,
-    objects::{GlobalRef, JClass, JObject, WeakRef},
-    sys::{jboolean, jfloat, jint, jlong, JNI_FALSE, JNI_TRUE},
-    JNIEnv, JavaVM, NativeMethod,
+    jni_sig, jni_str, native_method,
+    objects::{JClass, JObject},
+    refs::{Global, Weak as WeakRef},
+    sys::{jfloat, jint, jlong},
+    Env, JavaVM, NativeMethod,
 };
+use accesskit_android::{Adapter, PlatformAction, QueuedEvents};
 use gpui::accesskit::{ActionHandler, ActivationHandler, TreeUpdate};
 use log::debug;
 use std::{
     collections::BTreeMap,
-    ffi::c_void,
     fmt::{Debug, Formatter},
     sync::{
         atomic::{AtomicI64, Ordering},
         Arc, Mutex, OnceLock, Weak,
     },
 };
-
-use accesskit_android::{Adapter, PlatformAction, QueuedEvents};
 
 struct InnerInjectingAdapter {
     adapter: Adapter,
@@ -57,10 +57,10 @@ impl Debug for InnerInjectingAdapter {
 impl InnerInjectingAdapter {
     fn create_accessibility_node_info<'local>(
         &mut self,
-        env: &mut JNIEnv<'local>,
+        env: &mut Env<'local>,
         host: &JObject,
         virtual_view_id: jint,
-    ) -> JObject<'local> {
+    ) -> Result<JObject<'local>> {
         self.adapter.create_accessibility_node_info(
             &mut *self.activation_handler,
             env,
@@ -71,10 +71,10 @@ impl InnerInjectingAdapter {
 
     fn find_focus<'local>(
         &mut self,
-        env: &mut JNIEnv<'local>,
+        env: &mut Env<'local>,
         host: &JObject,
         focus_type: jint,
-    ) -> JObject<'local> {
+    ) -> Result<JObject<'local>> {
         self.adapter
             .find_focus(&mut *self.activation_handler, env, host, focus_type)
     }
@@ -106,222 +106,233 @@ fn inner_adapter_from_handle(handle: jlong) -> Option<Arc<Mutex<InnerInjectingAd
 static NEXT_CALLBACK_HANDLE: AtomicI64 = AtomicI64::new(0);
 #[allow(clippy::type_complexity)]
 static CALLBACK_MAP: Mutex<
-    BTreeMap<jlong, Box<dyn FnOnce(&mut JNIEnv, &JClass, &JObject) + Send>>,
+    BTreeMap<jlong, Box<dyn FnOnce(&mut Env, &JClass, &JObject) -> Result<()> + Send>>,
 > = Mutex::new(BTreeMap::new());
 
 fn post_to_ui_thread(
-    env: &mut JNIEnv,
+    env: &mut Env,
     delegate_class: &JClass,
     host: &JObject,
-    callback: impl FnOnce(&mut JNIEnv, &JClass, &JObject) + Send + 'static,
-) {
+    callback: impl FnOnce(&mut Env, &JClass, &JObject) -> Result<()> + Send + 'static,
+) -> Result<()> {
     let handle = NEXT_CALLBACK_HANDLE.fetch_add(1, Ordering::Relaxed);
     CALLBACK_MAP
         .lock()
         .unwrap()
         .insert(handle, Box::new(callback));
-    let runnable = env
-        .call_static_method(
-            delegate_class,
-            "newCallback",
-            "(Landroid/view/View;J)Ljava/lang/Runnable;",
-            &[host.into(), handle.into()],
-        )
-        .unwrap()
-        .l()
-        .unwrap();
-    env.call_method(
-        host,
-        "post",
-        "(Ljava/lang/Runnable;)Z",
-        &[(&runnable).into()],
-    )
-    .unwrap();
+    let result = (|| {
+        let runnable = env
+            .call_static_method(
+                delegate_class,
+                jni_str!("newCallback"),
+                jni_sig!("(Landroid/view/View;J)Ljava/lang/Runnable;"),
+                &[host.into(), handle.into()],
+            )?
+            .l()?;
+        env.call_method(
+            host,
+            jni_str!("post"),
+            jni_sig!("(Ljava/lang/Runnable;)Z"),
+            &[(&runnable).into()],
+        )?
+        .z()
+    })();
+    if !matches!(result, Ok(true)) {
+        CALLBACK_MAP.lock().unwrap().remove(&handle);
+    }
+    result.map(|_| ())
 }
 
-extern "system" fn run_callback<'local>(
-    mut env: JNIEnv<'local>,
+fn run_callback<'local>(
+    env: &mut Env<'local>,
     class: JClass<'local>,
     host: JObject<'local>,
     handle: jlong,
-) {
+) -> Result<()> {
     let Some(callback) = CALLBACK_MAP.lock().unwrap().remove(&handle) else {
-        return;
+        return Ok(());
     };
-    callback(&mut env, &class, &host);
+    callback(env, &class, &host)
 }
 
-extern "system" fn create_accessibility_node_info<'local>(
-    mut env: JNIEnv<'local>,
+fn create_accessibility_node_info<'local>(
+    env: &mut Env<'local>,
     _class: JClass<'local>,
     adapter_handle: jlong,
     host: JObject<'local>,
     virtual_view_id: jint,
-) -> JObject<'local> {
+) -> Result<JObject<'local>> {
     let Some(inner_adapter) = inner_adapter_from_handle(adapter_handle) else {
-        return JObject::null();
+        return Ok(JObject::null());
     };
     let mut inner_adapter = inner_adapter.lock().unwrap();
-    inner_adapter.create_accessibility_node_info(&mut env, &host, virtual_view_id)
+    inner_adapter.create_accessibility_node_info(env, &host, virtual_view_id)
 }
 
-extern "system" fn find_focus<'local>(
-    mut env: JNIEnv<'local>,
+fn find_focus<'local>(
+    env: &mut Env<'local>,
     _class: JClass<'local>,
     adapter_handle: jlong,
     host: JObject<'local>,
     focus_type: jint,
-) -> JObject<'local> {
+) -> Result<JObject<'local>> {
     let Some(inner_adapter) = inner_adapter_from_handle(adapter_handle) else {
-        return JObject::null();
+        return Ok(JObject::null());
     };
     let mut inner_adapter = inner_adapter.lock().unwrap();
-    inner_adapter.find_focus(&mut env, &host, focus_type)
+    inner_adapter.find_focus(env, &host, focus_type)
 }
 
-extern "system" fn perform_action<'local>(
-    mut env: JNIEnv<'local>,
+fn perform_action<'local>(
+    env: &mut Env<'local>,
     _class: JClass<'local>,
     adapter_handle: jlong,
     host: JObject<'local>,
     virtual_view_id: jint,
     action: jint,
     arguments: JObject<'local>,
-) -> jboolean {
-    let Some(action) = PlatformAction::from_java(&mut env, action, &arguments) else {
-        return JNI_FALSE;
+) -> Result<bool> {
+    let Some(action) = PlatformAction::from_java(env, action, &arguments)? else {
+        return Ok(false);
     };
     let Some(inner_adapter) = inner_adapter_from_handle(adapter_handle) else {
-        return JNI_FALSE;
+        return Ok(false);
     };
     let mut inner_adapter = inner_adapter.lock().unwrap();
     let Some(events) = inner_adapter.perform_action(virtual_view_id, &action) else {
-        return JNI_FALSE;
+        return Ok(false);
     };
     drop(inner_adapter);
-    raise_events(events, &mut env, &host);
-    JNI_TRUE
+    raise_events(events, env, &host)?;
+    Ok(true)
 }
 
-extern "system" fn on_hover_event<'local>(
-    mut env: JNIEnv<'local>,
+fn on_hover_event<'local>(
+    env: &mut Env<'local>,
     _class: JClass<'local>,
     adapter_handle: jlong,
     host: JObject<'local>,
     action: jint,
     x: jfloat,
     y: jfloat,
-) -> jboolean {
+) -> Result<bool> {
     let Some(inner_adapter) = inner_adapter_from_handle(adapter_handle) else {
-        return JNI_FALSE;
+        return Ok(false);
     };
     let mut inner_adapter = inner_adapter.lock().unwrap();
     let Some(events) = inner_adapter.on_hover_event(action, x, y) else {
-        return JNI_FALSE;
+        return Ok(false);
     };
     drop(inner_adapter);
-    raise_events(events, &mut env, &host);
-    JNI_TRUE
+    raise_events(events, env, &host)?;
+    Ok(true)
 }
 
-fn delegate_class(env: &mut JNIEnv) -> &'static JClass<'static> {
-    static CLASS: OnceLock<GlobalRef> = OnceLock::new();
-    let global = CLASS.get_or_init(|| {
-        let class = {
-            let dex_class_loader_class = env
-                .find_class("dalvik/system/InMemoryDexClassLoader")
-                .unwrap();
-            let dex_bytes = include_bytes!("accesskit_classes.dex");
-            let dex_buffer = unsafe {
-                env.new_direct_byte_buffer(dex_bytes.as_ptr() as *mut u8, dex_bytes.len())
-            }
+#[allow(deprecated)]
+const NATIVE_METHODS: &[NativeMethod] = &[
+    native_method! {
+        catch_unwind = false,
+        static fn run_callback(host: android.view.View, handle: jlong),
+    },
+    native_method! {
+        catch_unwind = false,
+        static fn create_accessibility_node_info(
+            adapter_handle: jlong,
+            host: android.view.View,
+            virtual_view_id: jint,
+        ) -> android.view.accessibility.AccessibilityNodeInfo,
+    },
+    native_method! {
+        catch_unwind = false,
+        static fn find_focus(
+            adapter_handle: jlong,
+            host: android.view.View,
+            focus_type: jint,
+        ) -> android.view.accessibility.AccessibilityNodeInfo,
+    },
+    native_method! {
+        catch_unwind = false,
+        static fn perform_action(
+            adapter_handle: jlong,
+            host: android.view.View,
+            virtual_view_id: jint,
+            action: jint,
+            arguments: android.os.Bundle,
+        ) -> bool,
+    },
+    native_method! {
+        catch_unwind = false,
+        static fn on_hover_event(
+            adapter_handle: jlong,
+            host: android.view.View,
+            action: jint,
+            x: jfloat,
+            y: jfloat,
+        ) -> bool,
+    },
+];
+
+fn delegate_class(env: &mut Env) -> &'static JClass<'static> {
+    static CLASS: OnceLock<Global<JClass<'static>>> = OnceLock::new();
+    CLASS.get_or_init(|| {
+        let dex_class_loader_class = env
+            .find_class(jni_str!("dalvik/system/InMemoryDexClassLoader"))
             .unwrap();
-            // Android 8/9 do not resolve framework classes with a null parent.
-            // Use View's loader so Delegate can resolve View.AccessibilityDelegate.
-            let view_class = env.find_class("android/view/View").unwrap();
-            let parent = env
-                .call_method(
-                    &view_class,
-                    "getClassLoader",
-                    "()Ljava/lang/ClassLoader;",
-                    &[],
-                )
-                .unwrap()
-                .l()
+        let dex_bytes = include_bytes!("accesskit_classes.dex");
+        let dex_buffer =
+            unsafe { env.new_direct_byte_buffer(dex_bytes.as_ptr() as *mut u8, dex_bytes.len()) }
                 .unwrap();
-            let dex_class_loader = env
-                .new_object(
-                    &dex_class_loader_class,
-                    "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
-                    &[(&dex_buffer).into(), (&parent).into()],
-                )
-                .unwrap();
-            let class_name = env.new_string("dev.accesskit.android.Delegate").unwrap();
-            let class_obj = env
-                .call_method(
-                    &dex_class_loader,
-                    "loadClass",
-                    "(Ljava/lang/String;)Ljava/lang/Class;",
-                    &[(&class_name).into()],
-                )
-                .unwrap_or_else(|err| {
-                    let _ = env.exception_describe();
-                    panic!("loading AccessKit Delegate: {err}");
-                })
-                .l()
-                .unwrap();
-            JClass::from(class_obj)
-        };
-        env.register_native_methods(
-            &class,
-            &[
-                NativeMethod {
-                    name: "runCallback".into(),
-                    sig: "(Landroid/view/View;J)V".into(),
-                    fn_ptr: run_callback as *mut c_void,
-                },
-                NativeMethod {
-                    name: "createAccessibilityNodeInfo".into(),
-                    sig:
-                        "(JLandroid/view/View;I)Landroid/view/accessibility/AccessibilityNodeInfo;"
-                            .into(),
-                    fn_ptr: create_accessibility_node_info as *mut c_void,
-                },
-                NativeMethod {
-                    name: "findFocus".into(),
-                    sig:
-                        "(JLandroid/view/View;I)Landroid/view/accessibility/AccessibilityNodeInfo;"
-                            .into(),
-                    fn_ptr: find_focus as *mut c_void,
-                },
-                NativeMethod {
-                    name: "performAction".into(),
-                    sig: "(JLandroid/view/View;IILandroid/os/Bundle;)Z".into(),
-                    fn_ptr: perform_action as *mut c_void,
-                },
-                NativeMethod {
-                    name: "onHoverEvent".into(),
-                    sig: "(JLandroid/view/View;IFF)Z".into(),
-                    fn_ptr: on_hover_event as *mut c_void,
-                },
-            ],
-        )
-        .unwrap();
+        // Android 8/9 do not resolve framework classes with a null parent.
+        // Use View's loader so Delegate can resolve View.AccessibilityDelegate.
+        let view_class = env.find_class(jni_str!("android/view/View")).unwrap();
+        let parent = env
+            .call_method(
+                &view_class,
+                jni_str!("getClassLoader"),
+                jni_sig!("()Ljava/lang/ClassLoader;"),
+                &[],
+            )
+            .unwrap()
+            .l()
+            .unwrap();
+        let dex_class_loader = env
+            .new_object(
+                &dex_class_loader_class,
+                jni_sig!("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"),
+                &[(&dex_buffer).into(), (&parent).into()],
+            )
+            .unwrap();
+        let class_name = env.new_string("dev.accesskit.android.Delegate").unwrap();
+        let class_obj = env
+            .call_method(
+                &dex_class_loader,
+                jni_str!("loadClass"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
+                &[(&class_name).into()],
+            )
+            .unwrap_or_else(|err| {
+                let _ = env.exception_describe();
+                panic!("loading AccessKit Delegate: {err}");
+            })
+            .l()
+            .unwrap();
+        let class = env.cast_local::<JClass>(class_obj).unwrap();
+        // SAFETY: `native_method!` checks each function against its signature.
+        unsafe { env.register_native_methods(&class, NATIVE_METHODS) }.unwrap();
         env.new_global_ref(class).unwrap()
-    });
-    global.as_obj().into()
+    })
 }
 
 /// High-level AccessKit Android adapter that injects itself into an Android
 /// view without requiring the view class to be modified for accessibility.
 ///
-/// Loads the unchanged AccessKit 0.7.5 Delegate class from the embedded dex.
+/// Loads the AccessKit Delegate class from the embedded dex.
 /// Calls may originate on either the GPUI or Android UI thread; installation,
 /// removal, and event delivery are posted to the Android UI thread.
-pub(super) struct InjectingAdapter {
+pub struct InjectingAdapter {
     vm: JavaVM,
     delegate_class: &'static JClass<'static>,
-    host: WeakRef,
+    host: WeakRef<JObject<'static>>,
     handle: jlong,
     inner: Arc<Mutex<InnerInjectingAdapter>>,
 }
@@ -340,7 +351,7 @@ impl Debug for InjectingAdapter {
 
 impl InjectingAdapter {
     pub fn new(
-        env: &mut JNIEnv,
+        env: &mut Env,
         host: &JObject,
         activation_handler: impl 'static + ActivationHandler + Send,
         action_handler: impl 'static + ActionHandler + Send,
@@ -350,119 +361,107 @@ impl InjectingAdapter {
             activation_handler: Box::new(activation_handler),
             action_handler: Box::new(action_handler),
         }));
+        let vm = env.get_java_vm().unwrap();
+        let weak_host = env.new_weak_ref(host).unwrap();
+        let delegate_class = delegate_class(env);
         let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
         HANDLE_MAP
             .lock()
             .unwrap()
             .insert(handle, Arc::downgrade(&inner));
-        let delegate_class = delegate_class(env);
-        post_to_ui_thread(
+        if let Err(err) = post_to_ui_thread(
             env,
             delegate_class,
             host,
             move |env, delegate_class, host| {
-                let prev_delegate = get_accessibility_delegate(env, host).unwrap();
+                let prev_delegate = get_accessibility_delegate(env, host)?;
                 if !prev_delegate.is_null() {
                     panic!("host already has an accessibility delegate");
                 }
-                let delegate = env
-                    .new_object(delegate_class, "(J)V", &[handle.into()])
-                    .unwrap();
+                let delegate =
+                    env.new_object(delegate_class, jni_sig!("(J)V"), &[handle.into()])?;
                 env.call_method(
                     host,
-                    "setAccessibilityDelegate",
-                    "(Landroid/view/View$AccessibilityDelegate;)V",
+                    jni_str!("setAccessibilityDelegate"),
+                    jni_sig!("(Landroid/view/View$AccessibilityDelegate;)V"),
                     &[(&delegate).into()],
-                )
-                .unwrap();
+                )?;
                 env.call_method(
                     host,
-                    "setOnHoverListener",
-                    "(Landroid/view/View$OnHoverListener;)V",
+                    jni_str!("setOnHoverListener"),
+                    jni_sig!("(Landroid/view/View$OnHoverListener;)V"),
                     &[(&delegate).into()],
-                )
-                .unwrap();
+                )?;
+                Ok(())
             },
-        );
+        ) {
+            HANDLE_MAP.lock().unwrap().remove(&handle);
+            panic!("failed to post accessibility delegate installation: {err}");
+        }
         Self {
-            vm: env.get_java_vm().unwrap(),
+            vm,
             delegate_class,
-            host: env.new_weak_ref(host).unwrap().unwrap(),
+            host: weak_host,
             handle,
             inner,
         }
     }
 
-    /// If and only if the tree has been initialized, call the provided function
-    /// and apply the resulting update. Note: If the caller's implementation of
-    /// [`ActivationHandler::request_initial_tree`] initially returned `None`,
-    /// the [`TreeUpdate`] returned by the provided function must contain
-    /// a full tree.
     pub fn update_if_active(&mut self, update_factory: impl FnOnce() -> TreeUpdate) {
-        let mut env = self.vm.get_env().unwrap();
-        let Some(host) = self.host.upgrade_local(&env).unwrap() else {
+        let events = self
+            .inner
+            .lock()
+            .unwrap()
+            .adapter
+            .update_if_active(update_factory);
+        let Some(events) = events else {
             return;
         };
-        let mut inner = self.inner.lock().unwrap();
-        let Some(events) = inner.adapter.update_if_active(update_factory) else {
-            return;
-        };
-        drop(inner);
-        post_to_ui_thread(
-            &mut env,
-            self.delegate_class,
-            &host,
-            |env, _delegate_class, host| {
-                raise_events(events, env, host);
-            },
-        );
+        self.attach_and_post_to_ui_thread(|env, _delegate_class, host| {
+            raise_events(events, env, host)
+        })
+        .expect("failed to post accessibility events to the UI thread");
     }
+
+    fn attach_and_post_to_ui_thread(
+        &self,
+        callback: impl FnOnce(&mut Env, &JClass, &JObject) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        self.vm.attach_current_thread_for_scope(|env| {
+            let Some(host) = self.host.upgrade_local(env)? else {
+                return Ok(());
+            };
+            post_to_ui_thread(env, self.delegate_class, &host, callback)
+        })
+    }
+}
+
+fn uninstall_delegate(env: &mut Env, delegate_class: &JClass, host: &JObject) -> Result<()> {
+    let prev_delegate = get_accessibility_delegate(env, host)?;
+    if prev_delegate.is_null() || !env.is_instance_of(&prev_delegate, delegate_class)? {
+        return Ok(());
+    }
+    let null = JObject::null();
+    env.call_method(
+        host,
+        jni_str!("setAccessibilityDelegate"),
+        jni_sig!("(Landroid/view/View$AccessibilityDelegate;)V"),
+        &[(&null).into()],
+    )?;
+    env.call_method(
+        host,
+        jni_str!("setOnHoverListener"),
+        jni_sig!("(Landroid/view/View$OnHoverListener;)V"),
+        &[(&null).into()],
+    )?;
+    Ok(())
 }
 
 impl Drop for InjectingAdapter {
     fn drop(&mut self) {
-        fn drop_impl(env: &mut JNIEnv, delegate_class: &JClass, host: &WeakRef) -> Result<()> {
-            let Some(host) = host.upgrade_local(env)? else {
-                return Ok(());
-            };
-            post_to_ui_thread(env, delegate_class, &host, |env, delegate_class, host| {
-                let prev_delegate = get_accessibility_delegate(env, host).unwrap();
-                if prev_delegate.is_null()
-                    || !env.is_instance_of(&prev_delegate, delegate_class).unwrap()
-                {
-                    return;
-                }
-                let null = JObject::null();
-                env.call_method(
-                    host,
-                    "setAccessibilityDelegate",
-                    "(Landroid/view/View$AccessibilityDelegate;)V",
-                    &[(&null).into()],
-                )
-                .unwrap();
-                env.call_method(
-                    host,
-                    "setOnHoverListener",
-                    "(Landroid/view/View$OnHoverListener;)V",
-                    &[(&null).into()],
-                )
-                .unwrap();
-            });
-            Ok(())
-        }
-
-        let res = match self.vm.get_env() {
-            Ok(mut env) => drop_impl(&mut env, self.delegate_class, &self.host),
-            Err(_) => self
-                .vm
-                .attach_current_thread()
-                .and_then(|mut env| drop_impl(&mut env, self.delegate_class, &self.host)),
-        };
-
-        if let Err(err) = res {
+        if let Err(err) = self.attach_and_post_to_ui_thread(uninstall_delegate) {
             debug!("error dropping InjectingAdapter: {:#?}", err);
         }
-
         HANDLE_MAP.lock().unwrap().remove(&self.handle);
     }
 }
@@ -470,25 +469,29 @@ impl Drop for InjectingAdapter {
 /// Query the existing delegate without calling the API 29 getter on Android 8/9.
 /// The field is on Android 9's light greylist, so JNI access remains permitted.
 pub(super) fn get_accessibility_delegate<'local>(
-    env: &mut JNIEnv<'local>,
+    env: &mut Env<'local>,
     view: &JObject,
 ) -> Result<JObject<'local>> {
     let sdk = env
-        .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+        .get_static_field(
+            jni_str!("android/os/Build$VERSION"),
+            jni_str!("SDK_INT"),
+            jni_sig!("I"),
+        )?
         .i()?;
     if sdk >= 29 {
         env.call_method(
             view,
-            "getAccessibilityDelegate",
-            "()Landroid/view/View$AccessibilityDelegate;",
+            jni_str!("getAccessibilityDelegate"),
+            jni_sig!("()Landroid/view/View$AccessibilityDelegate;"),
             &[],
         )?
         .l()
     } else {
         env.get_field(
             view,
-            "mAccessibilityDelegate",
-            "Landroid/view/View$AccessibilityDelegate;",
+            jni_str!("mAccessibilityDelegate"),
+            jni_sig!("Landroid/view/View$AccessibilityDelegate;"),
         )?
         .l()
     }
@@ -496,29 +499,29 @@ pub(super) fn get_accessibility_delegate<'local>(
 
 /// Backport of AccessKit c4e9eeb: check at delivery on the UI thread, rather
 /// than when GPUI queues the update. Also covers action and hover events.
-pub(crate) fn raise_events(events: QueuedEvents, env: &mut JNIEnv, host: &JObject) {
+pub(crate) fn raise_events(events: QueuedEvents, env: &mut Env, host: &JObject) -> Result<()> {
     let context = env
-        .call_method(host, "getContext", "()Landroid/content/Context;", &[])
-        .unwrap()
-        .l()
-        .unwrap();
-    let service = env.new_string("accessibility").unwrap();
+        .call_method(
+            host,
+            jni_str!("getContext"),
+            jni_sig!("()Landroid/content/Context;"),
+            &[],
+        )?
+        .l()?;
+    let service = env.new_string("accessibility")?;
     let manager = env
         .call_method(
             &context,
-            "getSystemService",
-            "(Ljava/lang/String;)Ljava/lang/Object;",
+            jni_str!("getSystemService"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
             &[(&service).into()],
-        )
-        .unwrap()
-        .l()
-        .unwrap();
+        )?
+        .l()?;
     if env
-        .call_method(&manager, "isEnabled", "()Z", &[])
-        .unwrap()
-        .z()
-        .unwrap()
+        .call_method(&manager, jni_str!("isEnabled"), jni_sig!("()Z"), &[])?
+        .z()?
     {
-        events.raise(env, host);
+        events.raise(env, host)?;
     }
+    Ok(())
 }
