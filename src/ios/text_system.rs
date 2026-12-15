@@ -509,7 +509,9 @@ impl IosTextSystemState {
                 _ => {
                     runs.push(ShapedRun {
                         font_id,
-                        glyphs: Vec::with_capacity(run.glyph_count().try_into().unwrap_or(0)),
+                        glyphs: gpui::ShapedGlyphs::with_capacity(
+                            run.glyph_count().try_into().unwrap_or(0),
+                        ),
                     });
                     &mut runs.last_mut().unwrap().glyphs
                 }
@@ -739,7 +741,7 @@ fn apply_features_and_fallbacks(
         for (tag, value) in features.tag_value_list() {
             let keys = [kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue];
             let values = [
-                CFString::new(tag).as_CFTypeRef(),
+                CFString::new(tag.as_ref()).as_CFTypeRef(),
                 CFNumber::from(*value as i32).as_CFTypeRef(),
             ];
             let dict = CFDictionaryCreate(

@@ -19,10 +19,10 @@ path = "src/main.rs"
 
 [dependencies]
 # Pin the mobile facade support without requiring a published crate.
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["component", "gpui-fast"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["component", "gpui-fast"] }
 gpui-mobile = { path = ".." }
-gpui = { package = "gpui-fast", version = "=0.1.20", default-features = false }
-reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.15" }
+gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false }
+reqwest_client = { package = "gpui-pre-reqwest-client", path = "vendor/reqwest-client" }
 log = "0.4"
 
 [target.'cfg(target_os = "ios")'.dependencies]
@@ -33,9 +33,9 @@ android_logger = "0.15"
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 
 [patch.crates-io]
-gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "72586e8e7d05fa11e1dcbdd57645db672ecb727b" }
-gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "b2358b4b117a8dc11eab0af7126ea42de9b8e949" }
-gpui-fast-macos = { git = "https://github.com/mrchypark/gpui-fast", rev = "b2358b4b117a8dc11eab0af7126ea42de9b8e949" }
+gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "c682f4ccc82eacb41ac22e20103def613f56259a" }
+gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
+gpui-fast-macos = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
 
 [profile.release]
 opt-level = "z"

@@ -646,14 +646,16 @@ pub fn run_app_with_assets(assets: impl gpui::AssetSource) {
             cb(cx);
         } else {
             log::warn!("GPUI iOS: No app callback registered — opening default empty window");
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: None,
-                    ..Default::default()
-                },
-                |_, cx| cx.new(|_| gpui::Empty),
-            )
-            .expect("Failed to open default window");
+            gpui::TaskExt::detach_and_log_err(
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: None,
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| gpui::Empty),
+                ),
+                cx,
+            );
             cx.activate(true);
         }
     });

@@ -1,0 +1,104 @@
+
+[package]
+edition = "2024"
+name = "gpui-pre-reqwest-client"
+version = "0.3.15"
+build = false
+publish = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Zed's `reqwest_client` crate (gpui-pre snapshot of zed@a36d485)"
+readme = false
+license = "Apache-2.0"
+repository = "https://github.com/zed-industries/zed"
+resolver = "2"
+
+[package.metadata.gpui-pre]
+zed-crate = "reqwest_client"
+zed-version = "0.1.0"
+zed-rev = "a36d4850f3c087bfef8a3552e2e15d72d97efdf4"
+
+[features]
+test-support = []
+
+[lib]
+name = "reqwest_client"
+path = "src/reqwest_client.rs"
+doctest = false
+
+[dependencies.anyhow]
+version = "1.0.86"
+
+[dependencies.bytes]
+version = "1.0"
+
+[dependencies.futures]
+version = "0.3.34"
+
+[dependencies.gpui_util]
+version = "=0.3.15"
+package = "gpui-pre-util"
+
+[dependencies.http_client]
+version = "=0.3.0"
+package = "gpui_http_client"
+
+[dependencies.log]
+version = "0.4"
+features = ["std"]
+default-features = false
+
+[dependencies.regex]
+version = "1.5"
+features = [
+    "std",
+    "perf",
+]
+default-features = false
+
+[dependencies.reqwest]
+version = "0.12.15"
+features = [
+    "http2",
+    "macos-system-configuration",
+    "rustls-tls-native-roots",
+    "socks",
+    "stream",
+]
+default-features = false
+package = "gpui-pre-reqwest"
+
+[dependencies.tokio]
+version = "1"
+features = ["rt-multi-thread"]
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies.http_client_tls]
+version = "=0.3.15"
+package = "gpui-pre-http-client-tls"
+
+[lints.cargo]
+unused_dependencies = "allow"
+
+[lints.clippy]
+dbg_macro = "deny"
+declare_interior_mutable_const = "deny"
+disallowed_methods = "deny"
+large_enum_variant = "allow"
+let_underscore_future = "allow"
+nonminimal_bool = "allow"
+redundant_clone = "deny"
+single_range_in_vec_init = "allow"
+todo = "deny"
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[lints.clippy.style]
+level = "allow"
+priority = -1
+
+[lints.rust.unexpected_cfgs]
+level = "allow"
+priority = 0

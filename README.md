@@ -91,17 +91,15 @@ are not in the corresponding crates.io releases:
 
 | Dependency | Registry source | Local change |
 |------------|-----------------|--------------|
-| `gpui-fast` | `=0.1.14` | Deferred draw-phase invalidation and Android foreground task fixes. |
-| `gpui-fast-wgpu` | `=0.1.14` | Mobile present-mode selection and unaligned path buffer handling. |
+| `gpui-fast` | `=0.1.23` | Deferred draw-phase invalidation and Android foreground task fixes. |
 | `btleplug` | `=0.13.5` | Android service-addressed GATT identity and disconnect handling. |
 
-`gpui-kit` 0.9.1 uses its `gpui-fast` feature. Its unconditional dependencies
-still include `gpui-pre`, but the mobile application and renderer use `gpui-fast`.
-Fast scroll-layer caching is not compiled for Android or iOS upstream.
+Use `gpui-kit` 1.0.0 with default features disabled and enable `component`
+and `gpui-fast`. The renderer uses registry `gpui-fast-wgpu` 0.1.23.
 
 Cargo rewrites a `path` dependency to its accompanying registry version and
 removes `[patch]` sections when it packages this crate. A crates.io consumer
-therefore gets the three unpatched releases above. The publish workflow runs a
+therefore gets the two unpatched releases above. The publish workflow runs a
 package-content check and blocks that distribution until the differences are
 available in compatible registry versions. The published `gpui-mobile` crate is
 also owned by `itsbalamurali`; this fork cannot publish a new version without an
@@ -111,7 +109,7 @@ The minimal crates.io release path is:
 
 1. Get compatible registry releases containing the `gpui-fast`, `gpui-fast-wgpu`,
    and `btleplug` fixes.
-2. Update the pins, remove the three local overrides, and require the packaged
+2. Update the pins, remove the two local overrides, and require the packaged
    dependency check to pass.
 3. Publish under `gpui-mobile` after an ownership transfer, or publish under a
    new package name and update the crate imports for consumers.
@@ -119,15 +117,16 @@ The minimal crates.io release path is:
 The Git consumer gets the patched `btleplug` path dependency inside this
 repository. Cargo still ignores dependency-level `[patch]` sections, so apply
 the GPUI patches at the consuming workspace root. Replace `<commit>` with the
-same full commit SHA in every entry:
+full SHA of the mobile revision:
 
 ```toml
 [dependencies]
 gpui-mobile = { git = "https://github.com/mrchypark/gpui-mobile.git", rev = "<commit>", features = ["ble"] }
 
 [patch.crates-io]
-gpui-fast = { git = "https://github.com/mrchypark/gpui-mobile.git", rev = "<commit>" }
-gpui-fast-wgpu = { git = "https://github.com/mrchypark/gpui-mobile.git", rev = "<commit>" }
+gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "c682f4ccc82eacb41ac22e20103def613f56259a" }
+gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
+gpui-fast-macos = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
 ```
 
 The Git dependency includes its patched `btleplug` path dependency. Enable BLE

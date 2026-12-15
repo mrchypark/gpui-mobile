@@ -201,11 +201,13 @@ pub extern "C" fn gpui_ios_register_app() {
         gpui_kit::init(cx);
         gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Light, None, cx);
         screens::markdown::init(cx);
-        cx.open_window(WindowOptions::default(), |window, cx| {
-            let content = cx.new(|cx| screens::ai_chat::AiChat::new(window, cx));
-            cx.new(|cx| gpui_kit::component::Root::new(content, window, cx))
-        })
-        .expect("open embedded Markdown view");
+        gpui::TaskExt::detach_and_log_err(
+            cx.open_window(WindowOptions::default(), |window, cx| {
+                let content = cx.new(|cx| screens::ai_chat::AiChat::new(window, cx));
+                cx.new(|cx| gpui_kit::component::Root::new(content, window, cx))
+            }),
+            cx,
+        );
     }));
 }
 
@@ -265,28 +267,19 @@ fn open_main_window(cx: &mut App) {
         .unwrap_or(initial_screen);
     log::info!("Initial screen: {:?}", initial_screen);
 
-    match cx.open_window(
-        WindowOptions {
-            window_bounds: None,
-            ..Default::default()
-        },
-        |window, cx| {
-            let router = cx.new(|_| Router::with_initial_screen(initial_screen));
-            cx.new(|cx| gpui_kit::component::Root::new(router, window, cx))
-        },
-    ) {
-        Ok(_handle) => {
-            #[cfg(target_os = "android")]
-            log::info!("cx.open_window succeeded — Router is live");
-        }
-        Err(_e) => {
-            #[cfg(target_os = "android")]
-            log::error!("cx.open_window failed: {_e:#}");
-
-            #[cfg(target_os = "ios")]
-            eprintln!("cx.open_window failed: {_e:#}");
-        }
-    }
+    gpui::TaskExt::detach_and_log_err(
+        cx.open_window(
+            WindowOptions {
+                window_bounds: None,
+                ..Default::default()
+            },
+            move |window, cx| {
+                let router = cx.new(|_| Router::with_initial_screen(initial_screen));
+                cx.new(|cx| gpui_kit::component::Root::new(router, window, cx))
+            },
+        ),
+        cx,
+    );
 
     cx.activate(true);
 }

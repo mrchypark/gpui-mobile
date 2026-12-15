@@ -41,7 +41,10 @@ use std::{
     ffi::c_void,
     ptr::{self, NonNull},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 const GPUI_WINDOW_IVAR: &str = "gpui_window_ptr";
@@ -3776,6 +3779,7 @@ impl PlatformWindow for IosWindow {
 /// GPU — just enough to satisfy GPUI's atlas queries without panicking.
 struct FallbackAtlas {
     state: Mutex<FallbackAtlasState>,
+    glyphs_invalidated: AtomicBool,
 }
 
 struct FallbackAtlasState {
@@ -3790,6 +3794,7 @@ impl FallbackAtlas {
                 next_id: 1,
                 tiles: HashMap::new(),
             }),
+            glyphs_invalidated: AtomicBool::new(false),
         }
     }
 }
@@ -3834,7 +3839,30 @@ impl PlatformAtlas for FallbackAtlas {
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.state.lock().tiles.remove(key);
+        let removed = self.state.lock().tiles.remove(key);
+        if removed.is_some_and(|_| matches!(key, AtlasKey::Glyph(_))) {
+            self.glyphs_invalidated.store(true, Ordering::Release);
+        }
+    }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        let mut removed_glyph = false;
+        self.state.lock().tiles.retain(|key, _| {
+            let remove = predicate(key);
+            removed_glyph |= remove && matches!(key, AtlasKey::Glyph(_));
+            !remove
+        });
+        if removed_glyph {
+            self.glyphs_invalidated.store(true, Ordering::Release);
+        }
+    }
+
+    fn texture_bytes(&self, _texture_id: AtlasTextureId) -> usize {
+        0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        self.glyphs_invalidated.swap(false, Ordering::AcqRel)
     }
 }
 
