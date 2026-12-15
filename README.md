@@ -124,6 +124,7 @@ full SHA of the mobile revision:
 gpui-mobile = { git = "https://github.com/mrchypark/gpui-mobile.git", rev = "<commit>", features = ["ble"] }
 
 [patch.crates-io]
+wgpu-hal = { git = "https://github.com/mrchypark/gpui-mobile", rev = "9546799d26b605bab67684bfb460328e716c40d8" }
 gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "c682f4ccc82eacb41ac22e20103def613f56259a" }
 gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
 gpui-fast-macos = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }

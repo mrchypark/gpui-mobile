@@ -144,6 +144,7 @@ gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false, f
 # Cargo applies patches only from the application workspace root, and omits them
 # from published packages. Git consumers must repeat these patches.
 [patch.crates-io]
+wgpu-hal = { git = "https://github.com/mrchypark/gpui-mobile", rev = "9546799d26b605bab67684bfb460328e716c40d8" }
 gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
 
 # ── profiles ─────────────────────────────────────────────────────────────────

@@ -190,21 +190,9 @@ static void GPUIResumeFrames(void *context);
     gpui_ios_run_demo();
     NSLog(@"GPUI app initialized");
 
-    // Get the GPUI window pointer that was created
-    self.gpuiWindow = gpui_ios_get_window();
-    if (self.gpuiWindow) {
-        NSLog(@"Got GPUI window pointer: %p", self.gpuiWindow);
-
-        // Setup CADisplayLink to drive rendering. GPUI says after each frame
-        // whether it wants another; the link is paused in between and resumed
-        // by the waker, so an idle screen costs no CPU.
-        self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(renderFrame)];
-        [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-        gpui_ios_set_frame_waker(self.gpuiWindow, GPUIResumeFrames, (__bridge void *)self);
-        NSLog(@"CADisplayLink started for GPUI rendering");
-    } else {
-        NSLog(@"Warning: No GPUI window was created");
-    }
+    // Fast opens the window asynchronously after the launch callback returns.
+    self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(renderFrame)];
+    [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 
     NSLog(@"GPUI iOS Application Launched with Rust integration");
 #else
@@ -220,7 +208,12 @@ static void GPUIResumeFrames(void *context);
 
 #ifdef USE_GPUI_RUST
 - (void)renderFrame {
-    if (self.gpuiWindow && !gpui_ios_request_frame_if_needed(self.gpuiWindow)) {
+    if (!self.gpuiWindow) {
+        self.gpuiWindow = gpui_ios_get_window();
+        if (!self.gpuiWindow) return;
+        gpui_ios_set_frame_waker(self.gpuiWindow, GPUIResumeFrames, (__bridge void *)self);
+    }
+    if (!gpui_ios_request_frame_if_needed(self.gpuiWindow)) {
         self.displayLink.paused = YES;
     }
 }
@@ -272,7 +265,7 @@ static void GPUIResumeFrames(void *context) {
     gpui_ios_will_enter_foreground(self.gpuiApp);
 
     // Resume display link when coming to foreground
-    if (!self.displayLink && self.gpuiWindow) {
+    if (!self.displayLink) {
         self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(renderFrame)];
         [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
         gpui_ios_set_frame_waker(self.gpuiWindow, GPUIResumeFrames, (__bridge void *)self);
