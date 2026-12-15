@@ -13,7 +13,10 @@ use gpui::{
     div, point, prelude::*, px, size,
 };
 use gpui_kit::component::button::Button as KitButton;
-#[cfg(all(feature = "platform-smoke", any(target_os = "ios", target_os = "android")))]
+#[cfg(all(
+    feature = "platform-smoke",
+    any(target_os = "ios", target_os = "android")
+))]
 mod platform_smoke;
 
 use gpui_mobile::mobile_events::{
@@ -199,7 +202,7 @@ pub fn run() {
             .expect("init_platform before run")
             .into_rc();
         gpui::Application::with_platform(platform)
-            .with_assets(Assets)
+            .with_assets(Assets::before(gpui_kit::assets::Assets))
             .run(open_window);
     }
 }
@@ -211,14 +214,18 @@ pub extern "C" fn gpui_ios_register_app() {
 #[cfg(target_os = "ios")]
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_ios_run_ely() {
-    gpui_mobile::ios::ffi::run_app_with_assets(Assets);
+    gpui_mobile::ios::ffi::run_app_with_assets(Assets::before(gpui_kit::assets::Assets));
 }
 
 fn open_window(cx: &mut App) {
     #[cfg(all(target_os = "android", feature = "lifecycle-stress"))]
     {
-        let timer = cx.background_executor().timer(std::time::Duration::from_secs(4));
-        cx.foreground_executor().spawn(async move { timer.await }).detach();
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(4));
+        cx.foreground_executor()
+            .spawn(async move { timer.await })
+            .detach();
         let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<std::task::Waker>));
         let wake = slot.clone();
         std::thread::spawn(move || {
@@ -234,9 +241,15 @@ fn open_window(cx: &mut App) {
             }))
             .detach();
     }
-    #[cfg(all(feature = "platform-smoke", any(target_os = "ios", target_os = "android")))]
+    #[cfg(all(
+        feature = "platform-smoke",
+        any(target_os = "ios", target_os = "android")
+    ))]
     platform_smoke::run();
-    #[cfg(all(feature = "platform-extended", any(target_os = "ios", target_os = "android")))]
+    #[cfg(all(
+        feature = "platform-extended",
+        any(target_os = "ios", target_os = "android")
+    ))]
     platform_smoke::run_extended();
     #[cfg(all(feature = "platform-device", target_os = "android"))]
     platform_smoke::run_device();
@@ -247,8 +260,9 @@ fn open_window(cx: &mut App) {
         eprintln!("ELY_FLOATING_KEYBOARD_SELFCHECK PASS");
         eprintln!("ELY_ADAPTER_SELFCHECK PASS");
     }
-    gpui_kit::init(cx);
+    // Kit probes installed fonts at startup. Register Ely’s embedded families first.
     ely_gpui_component::init(cx).expect("initialize Ely assets/fonts/theme");
+    gpui_kit::init(cx);
     ely_gpui_component::forms::set_input_owner_reporter(
         |owner| {
             gpui_mobile::mobile_events::report_text_input_owner(
@@ -264,114 +278,116 @@ fn open_window(cx: &mut App) {
         cx,
     );
     set_touch_delivery_policy(TouchDeliveryPolicy::LegacyCompatible);
-    cx.open_window(WindowOptions::default(), |window, cx| {
-        #[cfg(target_os = "ios")]
-        let owner = gpui_mobile::ios::ffi::gpui_ios_get_window() as u64;
-        #[cfg(target_os = "android")]
-        let owner = gpui_mobile::android::jni::platform()
-            .unwrap()
-            .primary_window()
-            .unwrap()
-            .id();
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
-        let owner = 0;
-        let route = Rc::new(RefCell::new(GestureRoute::new(owner)));
-        let root = cx.new(|cx| {
-            let input =
-                cx.new(|cx| TextInput::new(window, cx).placeholder("Tap to edit a map label"));
-            let second_input = cx.new(|cx| {
-                TextInput::new(window, cx).placeholder("Tap to edit a second map label")
-            });
-            let focus = input.read(cx).focus_handle(cx);
-            let second_focus = second_input.read(cx).focus_handle(cx);
-            let keyboard_reveal =
-                Rc::new(RefCell::new(floating_keyboard::RevealState::default()));
-            let first_blur_reveal = keyboard_reveal.clone();
-            let second_blur_reveal = keyboard_reveal.clone();
-            let subscriptions = vec![
-                cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
-                cx.on_blur(&focus, window, move |_, _, cx| {
-                    first_blur_reveal.borrow_mut().focus_lost();
-                    cx.notify();
-                }),
-                cx.on_focus(&second_focus, window, |_, _, cx| cx.notify()),
-                cx.on_blur(&second_focus, window, move |_, _, cx| {
-                    second_blur_reveal.borrow_mut().focus_lost();
-                    cx.notify();
-                }),
-            ];
-            let controls_scroll = gpui::ScrollHandle::new();
-            controls_scroll.set_offset(point(px(0.), px(-180.)));
-            ElyRoot {
-                focus_scope: cx.focus_handle(),
-                mobile: MobileViewport::default(),
-                route: route.clone(),
-                input,
-                second_input,
-                controls_scroll,
-                controls_top_padding: px(180.),
-                keyboard_reveal,
-                _focus_subscriptions: subscriptions,
-                events: 0,
-                resets: 0,
-            }
-        });
-        let weak = root.downgrade();
-        let app = cx.to_async();
-        let executor = cx.foreground_executor().clone();
-        let pending = Rc::new(RefCell::new(VecDeque::new()));
-        let scheduled = Rc::new(Cell::new(false));
-        set_mobile_event_handler(Some(Box::new(move |window, event| {
-            // Observer runs before synthesis. Never borrow App or pump input here.
-            let (raw, painted) = {
-                let mut route = route.borrow_mut();
-                (route.route(window, event), route.painted)
-            };
-            set_touch_delivery_policy(if raw {
-                TouchDeliveryPolicy::RawOnly
-            } else {
-                TouchDeliveryPolicy::LegacyCompatible
-            });
-            if window != owner {
-                return;
-            }
-            eprintln!("ELY_ROUTE window={window} raw={raw} event={event:?}");
-            // Insets/lifecycle always reach the model; outside raw contacts do not.
-            if !raw && matches!(event, MobileEvent::Touch { .. } | MobileEvent::Pinch { .. }) {
-                return;
-            }
-            pending.borrow_mut().push_back((painted, event.clone()));
-            if scheduled.replace(true) {
-                return;
-            }
-            let (pending, scheduled, weak, mut app) = (
-                pending.clone(),
-                scheduled.clone(),
-                weak.clone(),
-                app.clone(),
-            );
-            executor
-                .spawn(async move {
-                    let events: Vec<_> = pending.borrow_mut().drain(..).collect();
-                    scheduled.set(false);
-                    let _ = weak.update(&mut app, |root, cx| {
-                        for (painted, event) in events {
-                            root.mobile.set_canvas(painted);
-                            root.mobile.event(&event);
-                            root.events += 1;
-                            eprintln!(
-                                "ELY_MOBILE {event:?} => viewport={:?} commits={}",
-                                root.mobile.view, root.mobile.commits
-                            );
-                        }
+    gpui::TaskExt::detach_and_log_err(
+        cx.open_window(WindowOptions::default(), |window, cx| {
+            #[cfg(target_os = "ios")]
+            let owner = gpui_mobile::ios::ffi::gpui_ios_get_window() as u64;
+            #[cfg(target_os = "android")]
+            let owner = gpui_mobile::android::jni::platform()
+                .unwrap()
+                .primary_window()
+                .unwrap()
+                .id();
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            let owner = 0;
+            let route = Rc::new(RefCell::new(GestureRoute::new(owner)));
+            let root = cx.new(|cx| {
+                let input =
+                    cx.new(|cx| TextInput::new(window, cx).placeholder("Tap to edit a map label"));
+                let second_input = cx.new(|cx| {
+                    TextInput::new(window, cx).placeholder("Tap to edit a second map label")
+                });
+                let focus = input.read(cx).focus_handle(cx);
+                let second_focus = second_input.read(cx).focus_handle(cx);
+                let keyboard_reveal =
+                    Rc::new(RefCell::new(floating_keyboard::RevealState::default()));
+                let first_blur_reveal = keyboard_reveal.clone();
+                let second_blur_reveal = keyboard_reveal.clone();
+                let subscriptions = vec![
+                    cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
+                    cx.on_blur(&focus, window, move |_, _, cx| {
+                        first_blur_reveal.borrow_mut().focus_lost();
                         cx.notify();
-                    });
-                })
-                .detach();
-        })));
-        cx.new(|cx| gpui_kit::component::Root::new(root, window, cx))
-    })
-    .expect("open Ely viewport window");
+                    }),
+                    cx.on_focus(&second_focus, window, |_, _, cx| cx.notify()),
+                    cx.on_blur(&second_focus, window, move |_, _, cx| {
+                        second_blur_reveal.borrow_mut().focus_lost();
+                        cx.notify();
+                    }),
+                ];
+                let controls_scroll = gpui::ScrollHandle::new();
+                controls_scroll.set_offset(point(px(0.), px(-180.)));
+                ElyRoot {
+                    focus_scope: cx.focus_handle(),
+                    mobile: MobileViewport::default(),
+                    route: route.clone(),
+                    input,
+                    second_input,
+                    controls_scroll,
+                    controls_top_padding: px(180.),
+                    keyboard_reveal,
+                    _focus_subscriptions: subscriptions,
+                    events: 0,
+                    resets: 0,
+                }
+            });
+            let weak = root.downgrade();
+            let app = cx.to_async();
+            let executor = cx.foreground_executor().clone();
+            let pending = Rc::new(RefCell::new(VecDeque::new()));
+            let scheduled = Rc::new(Cell::new(false));
+            set_mobile_event_handler(Some(Box::new(move |window, event| {
+                // Observer runs before synthesis. Never borrow App or pump input here.
+                let (raw, painted) = {
+                    let mut route = route.borrow_mut();
+                    (route.route(window, event), route.painted)
+                };
+                set_touch_delivery_policy(if raw {
+                    TouchDeliveryPolicy::RawOnly
+                } else {
+                    TouchDeliveryPolicy::LegacyCompatible
+                });
+                if window != owner {
+                    return;
+                }
+                eprintln!("ELY_ROUTE window={window} raw={raw} event={event:?}");
+                // Insets/lifecycle always reach the model; outside raw contacts do not.
+                if !raw && matches!(event, MobileEvent::Touch { .. } | MobileEvent::Pinch { .. }) {
+                    return;
+                }
+                pending.borrow_mut().push_back((painted, event.clone()));
+                if scheduled.replace(true) {
+                    return;
+                }
+                let (pending, scheduled, weak, mut app) = (
+                    pending.clone(),
+                    scheduled.clone(),
+                    weak.clone(),
+                    app.clone(),
+                );
+                executor
+                    .spawn(async move {
+                        let events: Vec<_> = pending.borrow_mut().drain(..).collect();
+                        scheduled.set(false);
+                        let _ = weak.update(&mut app, |root, cx| {
+                            for (painted, event) in events {
+                                root.mobile.set_canvas(painted);
+                                root.mobile.event(&event);
+                                root.events += 1;
+                                eprintln!(
+                                    "ELY_MOBILE {event:?} => viewport={:?} commits={}",
+                                    root.mobile.view, root.mobile.commits
+                                );
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+            })));
+            cx.new(|cx| gpui_kit::component::Root::new(root, window, cx))
+        }),
+        cx,
+    );
 }
 
 /// NativeActivity enters here; initialize JNI once, then reuse its platform and Ely assets.

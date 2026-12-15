@@ -19,7 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Pin the mobile facade support without requiring a published crate.
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["component", "gpui-fast"] }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["assets", "component", "gpui-fast"] }
 gpui-mobile = { path = ".." }
 gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false }
 reqwest_client = { package = "gpui-pre-reqwest-client", path = "vendor/reqwest-client" }

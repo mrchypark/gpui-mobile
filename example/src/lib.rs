@@ -122,7 +122,7 @@ fn android_main(app: android_activity::AndroidApp) {
     // `Rc<RefCell<AppContext>>` (which GPUI callbacks hold via `Weak`) remains
     // valid — solving the lifetime mismatch that previously caused
     // `default_prevented=false` on touch events and potential crashes.
-    Application::with_platform(shared.into_rc()).run(|cx: &mut App| {
+    Application::with_platform(shared.into_rc()).with_assets(gpui_kit::assets::Assets).run(|cx: &mut App| {
         log::info!("Application::run callback — opening window with Router");
         open_main_window(cx);
     });
@@ -215,7 +215,7 @@ pub extern "C" fn gpui_ios_register_app() {
 #[cfg(target_os = "ios")]
 pub fn ios_main() {
     gpui_ios_register_app();
-    gpui_mobile::ios::ffi::run_app();
+    gpui_mobile::ios::ffi::run_app_with_assets(gpui_kit::assets::Assets);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

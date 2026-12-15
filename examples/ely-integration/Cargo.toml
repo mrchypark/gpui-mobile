@@ -19,22 +19,22 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 gpui-mobile = { path = "../.." }
-gpui = { package = "gpui-fast", version = "=0.1.20", default-features = false }
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["component", "gpui-fast"] }
-ely-gpui-component = { git = "https://github.com/mrchypark/Ely-GPUI-Components", rev = "e883082d7e2f634ab1e5f94393b776d4b6822201", default-features = false }
+gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false }
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["assets", "component", "gpui-fast"] }
+ely-gpui-component = { git = "https://github.com/mrchypark/Ely-GPUI-Components", rev = "682909b88e1b939c5e383ee766c9f5fdd9b29482", default-features = false }
 # Devices cannot read Ely assets from the build machine's filesystem in debug builds.
 rust-embed = { version = "8.12", features = ["debug-embed"] }
 
 [dev-dependencies]
-gpui = { package = "gpui-fast", version = "=0.1.20", features = ["test-support"] }
-ely-gpui-component = { git = "https://github.com/mrchypark/Ely-GPUI-Components", rev = "e883082d7e2f634ab1e5f94393b776d4b6822201", features = ["test-support"] }
+gpui = { package = "gpui-fast", version = "=0.1.23", features = ["test-support"] }
+ely-gpui-component = { git = "https://github.com/mrchypark/Ely-GPUI-Components", rev = "682909b88e1b939c5e383ee766c9f5fdd9b29482", features = ["test-support"] }
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
 
 # Cargo only honors patches at the invoking workspace root.
 [patch.crates-io]
-gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "72586e8e7d05fa11e1dcbdd57645db672ecb727b" }
-gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "b2358b4b117a8dc11eab0af7126ea42de9b8e949" }
-gpui-fast-macos = { git = "https://github.com/mrchypark/gpui-fast", rev = "b2358b4b117a8dc11eab0af7126ea42de9b8e949" }
+gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "c682f4ccc82eacb41ac22e20103def613f56259a" }
+gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
+gpui-fast-macos = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }

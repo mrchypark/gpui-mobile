@@ -1,7 +1,7 @@
 # Native Ely mobile viewport
 
-The integration uses GPUI Kit 0.9.1, GPUI Fast 0.1.14, and a pinned public
-Ely fork revision. Cargo applies the local Fast overrides in the application
+The integration uses GPUI Kit 1.0.0, GPUI Fast 0.1.23, and a pinned public
+Ely fork revision. Cargo applies the pinned Fast and Base overrides in the application
 workspace; dependencies do not inherit patches from other manifests.
 
 Earlier validation records below describe previous dependency snapshots and do

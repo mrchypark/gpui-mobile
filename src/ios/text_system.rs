@@ -242,7 +242,24 @@ impl IosTextSystemState {
         let family = self
             .memory_source
             .select_family_by_name(name)
-            .or_else(|_| self.system_source.select_family_by_name(name))?;
+            .or_else(|_| self.system_source.select_family_by_name(name))
+            .or_else(|error| {
+                // UIKit can resolve a bundled system face even when the family
+                // collection is empty. Reject substitutions during Kit's font probe.
+                let Ok(face) = core_text::font::new_from_name(name, 16.) else {
+                    return Err(error);
+                };
+                if name != ".AppleSystemUIFont"
+                    && face.family_name() != name
+                    && face.postscript_name() != name
+                {
+                    return Err(error);
+                }
+                let font = unsafe { FontKitFont::from_native_font(&face) };
+                Ok(font_kit::family_handle::FamilyHandle::from_font_handles(
+                    std::iter::once(Handle::from_native(&font)),
+                ))
+            })?;
         for font in family.fonts() {
             let mut font = font.load()?;
 
