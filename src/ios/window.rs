@@ -3836,6 +3836,18 @@ impl PlatformAtlas for FallbackAtlas {
     fn remove(&self, key: &AtlasKey) {
         self.state.lock().tiles.remove(key);
     }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        self.state.lock().tiles.retain(|k, _| !predicate(k));
+    }
+
+    fn texture_bytes(&self, _texture_id: AtlasTextureId) -> usize {
+        0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        false
+    }
 }
 
 fn step_pinch_delta(last: &Cell<Option<f32>>, phase: gpui::TouchPhase, scale: f32) -> Option<f32> {

@@ -653,7 +653,7 @@ pub fn run_app_with_assets(assets: impl gpui::AssetSource) {
                 },
                 |_, cx| cx.new(|_| gpui::Empty),
             )
-            .expect("Failed to open default window");
+            .detach();
             cx.activate(true);
         }
     });

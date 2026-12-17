@@ -100,6 +100,7 @@ impl FlingGuard {
                             position: event.position,
                             predicted_position: None,
                             force: None,
+                            timestamp: event.timestamp,
                         });
                     }
                 }
