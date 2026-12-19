@@ -97,7 +97,7 @@ cat > com/google/android/gms/location/LocationServices.java <<'JAVA'
 package com.google.android.gms.location;public class LocationServices {public static FusedLocationProviderClient client;public static SettingsClient settings;public static void reset(){client=new FusedLocationProviderClient();settings=new SettingsClient();}public static FusedLocationProviderClient getFusedLocationProviderClient(android.content.Context c){return client;}public static SettingsClient getSettingsClient(android.content.Context c){return settings;}}
 JAVA
 cp "$here/GmsOwnershipTest.java" dev/gpui/mobile/
-cp "$repo/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiGmsLocation.java" dev/gpui/mobile/
+cp "$repo/src/packages/location/java/dev/gpui/mobile/GpuiGmsLocation.java" dev/gpui/mobile/
 find . -name '*.java' > sources
 javac=${JAVA_HOME:+$JAVA_HOME/bin/}javac
 java=${JAVA_HOME:+$JAVA_HOME/bin/}java
@@ -107,6 +107,6 @@ java=${JAVA_HOME:+$JAVA_HOME/bin/}java
 : "${LOCATION_JAVA_CLASSPATH_FILE:?Set resolved real Android/GMS classpath file}"
 classpath=$(cat "$LOCATION_JAVA_CLASSPATH_FILE")
 mkdir sdk
-source_dir="$repo/example/android/gradle/app/src/main/java/dev/gpui/mobile"
+source_dir="$repo/src/packages/location/java/dev/gpui/mobile"
 "$javac" -J-Xmx256m -cp "$classpath" -d sdk "$source_dir/GpuiLocation.java" "$source_dir/GpuiGmsLocation.java" "$source_dir/GpuiLocationService.java"
 "$java" -ea -cp ".:sdk:$classpath" dev.gpui.mobile.GmsOwnershipTest

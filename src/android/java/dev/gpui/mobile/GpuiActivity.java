@@ -41,7 +41,8 @@ public class GpuiActivity extends GpuiInputActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        GpuiDeepLink.captureInitialLink(this);
+        invokeOptional("dev.gpui.mobile.GpuiDeepLink", "captureInitialLink",
+            new Class<?>[]{ android.app.Activity.class }, this);
         // Install the splash screen BEFORE calling super.onCreate().
         // This is required by the AndroidX SplashScreen API.
         SplashScreen splash = SplashScreen.installSplashScreen(this);
@@ -165,11 +166,13 @@ public class GpuiActivity extends GpuiInputActivity {
 
     @Override
     protected void onDestroy() {
-        GpuiLocation.setHostResumed(this, false);
+        invokeOptional("dev.gpui.mobile.GpuiLocation", "setHostResumed",
+            new Class<?>[]{ android.app.Activity.class, boolean.class }, this, false);
         GpuiThermal.unregister(this);
-        GpuiSensors.setHostResumed(this, false);
+        invokeOptional("dev.gpui.mobile.GpuiSensors", "setHostResumed",
+            new Class<?>[]{ android.app.Activity.class, boolean.class }, this, false);
         // Release media session when activity is destroyed.
-        GpuiMediaSession.release();
+        invokeOptional("dev.gpui.mobile.GpuiMediaSession", "release", new Class<?>[0]);
         super.onDestroy();
     }
 
@@ -178,8 +181,10 @@ public class GpuiActivity extends GpuiInputActivity {
         super.onResume();
         gpuiResumed = true;
         getWindow().getDecorView().post(() -> reconcileWindowFocus(100));
-        GpuiLocation.setHostResumed(this, true);
-        GpuiSensors.setHostResumed(this, true);
+        invokeOptional("dev.gpui.mobile.GpuiLocation", "setHostResumed",
+            new Class<?>[]{ android.app.Activity.class, boolean.class }, this, true);
+        invokeOptional("dev.gpui.mobile.GpuiSensors", "setHostResumed",
+            new Class<?>[]{ android.app.Activity.class, boolean.class }, this, true);
         GpuiServiceProbe.resumed(this);
     }
 
@@ -191,9 +196,27 @@ public class GpuiActivity extends GpuiInputActivity {
             try { nativeWindowFocusChanged(false); } catch (UnsatisfiedLinkError ignored) {}
         }
         GpuiServiceProbe.paused();
-        GpuiLocation.setHostResumed(this, false);
-        GpuiSensors.setHostResumed(this, false);
+        invokeOptional("dev.gpui.mobile.GpuiLocation", "setHostResumed",
+            new Class<?>[]{ android.app.Activity.class, boolean.class }, this, false);
+        invokeOptional("dev.gpui.mobile.GpuiSensors", "setHostResumed",
+            new Class<?>[]{ android.app.Activity.class, boolean.class }, this, false);
         super.onPause();
+    }
+
+    /** Calls a static helper in a package java folder when it is on the classpath. */
+    private static void invokeOptional(
+        String className,
+        String methodName,
+        Class<?>[] paramTypes,
+        Object... args
+    ) {
+        try {
+            Class.forName(className).getMethod(methodName, paramTypes).invoke(null, args);
+        } catch (ClassNotFoundException ignored) {
+            // Optional package java source directory not included in this build.
+        } catch (ReflectiveOperationException e) {
+            Log.w("GpuiActivity", className + "." + methodName + " failed", e);
+        }
     }
 
     /**

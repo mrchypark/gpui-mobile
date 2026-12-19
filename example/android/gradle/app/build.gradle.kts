@@ -124,7 +124,12 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.setSrcDirs(emptyList<Any>())
-            java.srcDir(blePackage.resolve("java"))
+            val crateSrc = file("../../../../src")
+            java.srcDir(File(crateSrc, "android/java"))
+            File(crateSrc, "packages")
+                .listFiles { dir -> File(dir, "java").isDirectory }
+                ?.sortedBy { it.name }
+                ?.forEach { java.srcDir(File(it, "java")) }
             if (bleEnabled) {
                 java.srcDir(bleJava.get().dir("btleplug-0.13.5/src/droidplug/java/src/main/java").asFile)
             }

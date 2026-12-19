@@ -495,7 +495,8 @@ public class GpuiPlatformView {
             Log.w(TAG, "Invalid player_id in creation params");
         }
 
-        return GpuiVideoPlayer.createVideoSurface(activity, playerId);
+        return invokeSurfaceFactory(
+            activity, "dev.gpui.mobile.GpuiVideoPlayer", "createVideoSurface", "video_player", playerId);
     }
 
     /**
@@ -541,7 +542,34 @@ public class GpuiPlatformView {
             Log.w(TAG, "Invalid session_id in creation params");
         }
 
-        return GpuiCamera.createPreviewSurface(activity, sessionId);
+        return invokeSurfaceFactory(
+            activity, "dev.gpui.mobile.GpuiCamera", "createPreviewSurface", "camera", sessionId);
+    }
+
+    /**
+     * Calls a package helper's surface factory by name so `src/android/java`
+     * compiles without every package's `java/` folder on the classpath.
+     */
+    private static View invokeSurfaceFactory(
+        Activity activity,
+        String className,
+        String methodName,
+        String pkg,
+        int id
+    ) {
+        try {
+            Object view = Class.forName(className)
+                .getMethod(methodName, Activity.class, int.class)
+                .invoke(null, activity, id);
+            if (view instanceof View) {
+                return (View) view;
+            }
+        } catch (ClassNotFoundException e) {
+            Log.w(TAG, className + " not found; add src/packages/" + pkg + "/java to sourceSets");
+        } catch (ReflectiveOperationException e) {
+            Log.w(TAG, className + "." + methodName + " failed", e);
+        }
+        return new FrameLayout(activity);
     }
 
     /**

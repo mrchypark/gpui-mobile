@@ -23,7 +23,7 @@ command -v "$javac" >/dev/null
 command -v "$java" >/dev/null
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/gpui-location-java.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
-source_dir="$repo/example/android/gradle/app/src/main/java/dev/gpui/mobile"
+source_dir="$repo/src/packages/location/java/dev/gpui/mobile"
 "$javac" -J-Xmx256m -cp "$classpath" -d "$scratch" \
     "$source_dir/GpuiLocation.java" "$source_dir/GpuiGmsLocation.java" "$source_dir/GpuiLocationService.java" \
     "$location_dir/tests/AndroidFixTest.java" "$location_dir/tests/AndroidServiceLifecycleTest.java"
