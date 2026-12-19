@@ -454,6 +454,35 @@ const ANDROID_SCRIPT_FONT_GROUPS: &[&[&str]] = &[
 const ANDROID_FONT_DIRECTORIES: &[&str] = &["/product/fonts", "/system/fonts"];
 
 /// Rank a candidate by script group, face preference, and family fallback.
+/// Maps a font file read-only and keeps the mapping for the life of the process.
+///
+/// The text system keeps the fonts it is given and reads glyphs out of them on
+/// demand. A mapping keeps those bytes off the heap: the pages are clean and
+/// file-backed, so the kernel can share them with other processes that map the
+/// same file and drop them under memory pressure.
+///
+/// Only use this for files the app cannot change, such as those in
+/// `/system/fonts`: truncating a mapped file makes the next read of it a SIGBUS.
+pub fn map_system_font(path: impl AsRef<Path>) -> std::io::Result<&'static [u8]> {
+    Ok(leak_mapping(map_font_file(path.as_ref())?))
+}
+
+/// The mapping behind [`map_system_font`], still owned, so a caller that does
+/// not keep the font can drop it and unmap it.
+fn map_font_file(path: &Path) -> std::io::Result<memmap2::Mmap> {
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the file is a read-only system font, which nothing changes while
+    // the process maps it (see `map_system_font`).
+    unsafe { memmap2::Mmap::map(&file) }
+}
+
+/// Keeps `map` for the life of the process: the `'static` bytes that
+/// `PlatformTextSystem::add_fonts` takes without copying.
+fn leak_mapping(map: memmap2::Mmap) -> &'static [u8] {
+    let map: &'static memmap2::Mmap = Box::leak(Box::new(map));
+    map
+}
+
 fn script_font_rank(file_name: &str) -> Option<(usize, usize, u8)> {
     let (stem, extension) = file_name.rsplit_once('.')?;
     if !matches!(
@@ -686,14 +715,16 @@ impl AndroidPlatform {
                 if !seen.insert(path.clone()) {
                     continue;
                 }
-                match std::fs::read(&path) {
+                // Mapped, not read: the text system takes the borrowed bytes
+                // as they are, so the font is not copied onto the heap.
+                match map_system_font(&path) {
                     Ok(bytes) => {
                         log::info!(
-                            "loaded system font: {} ({} bytes)",
+                            "mapped system font: {} ({} bytes)",
                             path.display(),
                             bytes.len()
                         );
-                        font_data.push(std::borrow::Cow::Owned(bytes));
+                        font_data.push(std::borrow::Cow::Borrowed(bytes));
                     }
                     Err(e) => {
                         log::debug!("skipping system font {}: {e}", path.display());
@@ -710,13 +741,13 @@ impl AndroidPlatform {
             let system_emoji_path = "/system/fonts/NotoColorEmoji.ttf";
             let mut emoji_loaded = false;
 
-            if let Ok(system_emoji_bytes) = std::fs::read(system_emoji_path) {
-                if font_has_cbdt_tables(&system_emoji_bytes) {
+            if let Ok(system_emoji_map) = map_font_file(Path::new(system_emoji_path)) {
+                if font_has_cbdt_tables(&system_emoji_map) {
                     log::info!(
                         "system emoji font has CBDT tables — using it ({} bytes)",
-                        system_emoji_bytes.len()
+                        system_emoji_map.len()
                     );
-                    font_data.push(std::borrow::Cow::Owned(system_emoji_bytes));
+                    font_data.push(std::borrow::Cow::Borrowed(leak_mapping(system_emoji_map)));
                     emoji_loaded = true;
                 } else {
                     log::info!(

@@ -1708,6 +1708,22 @@ impl HasWindowHandle for AndroidPlatformWindow {
     }
 }
 
+/// Extract printable text from a `KeyDown` event without shortcut modifiers.
+fn key_down_text(event: &gpui::PlatformInput) -> Option<&str> {
+    let gpui::PlatformInput::KeyDown(key_down) = event else {
+        return None;
+    };
+    let mods = &key_down.keystroke.modifiers;
+    if mods.control || mods.alt || mods.platform || mods.function {
+        return None;
+    }
+    let key_char = key_down.keystroke.key_char.as_deref()?;
+    if key_char.is_empty() || key_char.chars().any(char::is_control) {
+        return None;
+    }
+    Some(key_char)
+}
+
 impl HasDisplayHandle for AndroidPlatformWindow {
     fn display_handle(
         &self,
@@ -2908,7 +2924,24 @@ impl PlatformWindow for AndroidPlatformWindow {
 
         // ── Key events → PlatformInput ───────────────────────────────────
         {
+            struct SendHandler(std::rc::Rc<crate::mobile_dispatch::Callback<PlatformInputHandler>>);
+            // SAFETY: On Android the key callback is invoked on the GPUI owner thread,
+            // matching `send_callback` above.
+            unsafe impl Send for SendHandler {}
+            impl SendHandler {
+                fn replace_text(&self, text: &str) -> bool {
+                    self.0
+                        .call(
+                            || true,
+                            |handler| {
+                                handler.replace_text_in_range(None, text);
+                            },
+                        )
+                        .is_some()
+                }
+            }
             let cb = Arc::clone(&input_cb);
+            let key_input_handler = SendHandler(self.input_handler.clone());
             self.window.on_key_event(move |key_event| {
                 use crate::android::keyboard::{
                     android_key_to_keystroke, AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP,
@@ -2958,8 +2991,28 @@ impl PlatformWindow for AndroidPlatformWindow {
                     return; // ACTION_MULTIPLE or unknown
                 };
 
-                let mut guard = cb.lock();
-                let result = guard(event);
+                let key_text = key_down_text(&event).map(str::to_owned);
+                let result = {
+                    let mut guard = cb.lock();
+                    guard(event)
+                };
+                let result = if result.propagate {
+                    if let Some(text) = key_text {
+                        let handled = key_input_handler.replace_text(&text);
+                        if handled {
+                            DispatchEventResult {
+                                propagate: false,
+                                default_prevented: true,
+                            }
+                        } else {
+                            result
+                        }
+                    } else {
+                        result
+                    }
+                } else {
+                    result
+                };
                 LAST_KEY_CONSUMED.store(!result.propagate, std::sync::atomic::Ordering::Release);
             });
         }
@@ -3193,6 +3246,18 @@ impl PlatformAtlas for FallbackAtlas {
 
     fn remove(&self, key: &AtlasKey) {
         self.state.lock().tiles.remove(key);
+    }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool) {
+        self.state.lock().tiles.retain(|key, _| !predicate(key));
+    }
+
+    fn texture_bytes(&self, _id: gpui::AtlasTextureId) -> usize {
+        0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        false
     }
 }
 
@@ -3734,5 +3799,63 @@ mod tests {
         assert!(!same_surface_requires_recovery(true, 0x1234, 0x5678));
         assert!(!same_surface_requires_recovery(false, 0x1234, 0x1234));
         assert!(!same_surface_requires_recovery(true, 0, 0));
+    }
+
+    #[test]
+    fn key_down_text_accepts_printable_and_rejects_controls_or_shortcuts() {
+        let key_down = |key: &str, key_char: Option<&str>, modifiers| {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers,
+                    key: key.into(),
+                    key_char: key_char.map(Into::into),
+                },
+                is_held: false,
+                prefer_character_input: true,
+            })
+        };
+
+        assert_eq!(
+            key_down_text(&key_down("1", Some("1"), gpui::Modifiers::none())),
+            Some("1")
+        );
+        assert_eq!(
+            key_down_text(&key_down("a", Some("a"), gpui::Modifiers::none())),
+            Some("a")
+        );
+        assert_eq!(
+            key_down_text(&key_down("1", Some("!"), gpui::Modifiers::shift())),
+            Some("!")
+        );
+        assert_eq!(
+            key_down_text(&key_down("å", Some("å"), gpui::Modifiers::none())),
+            Some("å")
+        );
+        assert_eq!(
+            key_down_text(&key_down("c", Some("c"), gpui::Modifiers::control())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("a", Some("a"), gpui::Modifiers::alt())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("enter", Some("\n"), gpui::Modifiers::none())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&key_down("backspace", None, gpui::Modifiers::none())),
+            None
+        );
+        assert_eq!(
+            key_down_text(&gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke {
+                    modifiers: gpui::Modifiers::none(),
+                    key: "a".into(),
+                    key_char: Some("a".into()),
+                },
+            })),
+            None
+        );
     }
 }

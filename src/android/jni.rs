@@ -565,6 +565,7 @@ pub fn find_app_class<'local>(
             env.exception_clear();
             let msg = format!("getClassLoader failed: {e}");
             log::error!("find_app_class({class_name}): {msg}");
+            report_jni_error(&format!("find_app_class({class_name}): {msg}"));
             msg
         })?;
 
@@ -584,6 +585,7 @@ pub fn find_app_class<'local>(
             env.exception_clear();
             let msg = format!("loadClass({class_name}) failed: {e}");
             log::error!("{msg}");
+            report_jni_error(&msg);
             msg
         })?;
 
@@ -1920,6 +1922,25 @@ fn take_deferred_chrome_style(state: &mut ChromeStyleState) -> Option<ChromeStyl
     let key = state.retry_on_resume.take()?;
     state.pending = Some(key);
     Some(key)
+}
+
+/// The app's JNI error reporter, see [`set_error_reporter`].
+static ERROR_REPORTER: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Sets the function that receives the text of every JNI exception this crate
+/// clears and logs (the class lookup, the IME and the accessibility setup), so
+/// the app can report it. Set once: a later call is ignored. Until it is set,
+/// nothing is reported.
+pub fn set_error_reporter(report: fn(&str)) {
+    let _ = ERROR_REPORTER.set(report);
+}
+
+/// Hands `message` to the error reporter, if the app set one. Called where a
+/// JNI exception is cleared and logged.
+pub(crate) fn report_jni_error(message: &str) {
+    if let Some(report) = ERROR_REPORTER.get() {
+        report(message);
+    }
 }
 
 /// Apply system chrome styling on Android.

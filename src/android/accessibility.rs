@@ -205,7 +205,11 @@ impl Bridge {
             }))
         }) {
             Ok(adapter) => self.adapter = Some(adapter),
-            Err(err) => log::warn!("accessibility: cannot attach to the host view: {err}"),
+            Err(err) => {
+                let text = format!("accessibility: cannot attach to the host view: {err}");
+                log::warn!("{text}");
+                super::jni::report_jni_error(&text);
+            }
         }
     }
 }

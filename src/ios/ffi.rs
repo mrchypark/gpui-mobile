@@ -333,6 +333,14 @@ pub extern "C" fn gpui_ios_handle_touch(
 /// Request a frame to be rendered.
 ///
 /// This should be called from CADisplayLink callback to trigger GPUI rendering.
+///
+/// The host owns the frame rate. To render at 120 Hz on ProMotion iPhones,
+/// set `preferredFrameRateRange` on the display link (for example
+/// `CAFrameRateRangeMake(60, max, max)` with `max` from
+/// `UIScreen.maximumFramesPerSecond`) and add
+/// `CADisableMinimumFrameDurationOnPhone = YES` to the app's Info.plist;
+/// without the key iPhones are capped at 60 Hz.
+///
 /// The window_ptr should be the value returned by gpui_ios_get_window().
 #[unsafe(no_mangle)]
 pub extern "C" fn gpui_ios_request_frame(window_ptr: *mut c_void) {
