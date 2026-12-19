@@ -609,6 +609,7 @@ impl AndroidWindow {
                 x: 0.0,
                 y: 0.0,
                 action: 3,
+                event_time_ns: None,
             });
             let mut state = self.state.lock();
             if state.touch_callback.is_none() {
@@ -1077,18 +1078,22 @@ impl AndroidWindow {
             return;
         }
         let position = gpui::point(gpui::px(point.x / scale), gpui::px(point.y / scale));
+        let event_time = point
+            .event_time_ns
+            .and_then(|ns| (ns >= 0).then(|| std::time::Duration::from_nanos(ns as u64)))
+            .unwrap_or(std::time::Duration::ZERO);
         let (events, count) = {
             let mut state = self.mobile_events.lock();
             let mut events: Vec<MobileEvent> = if point.action == 3 {
-                state.cancel_all(std::time::Duration::ZERO)
+                state.cancel_all(event_time)
             } else {
                 state
-                    .touch(point.id as u64, phase, position, std::time::Duration::ZERO)
+                    .touch(point.id as u64, phase, position, event_time)
                     .into_iter()
                     .collect()
             };
             if !events.is_empty() && point.action != 3 {
-                if let Some(pinch) = state.pointer_span(std::time::Duration::ZERO) {
+                if let Some(pinch) = state.pointer_span(event_time) {
                     events.push(pinch);
                 }
             }
@@ -3610,6 +3615,7 @@ mod tests {
             x: 100.0,
             y: 200.0,
             action: 0,
+            event_time_ns: None,
         });
 
         let pts = received.lock();
@@ -3651,6 +3657,7 @@ mod tests {
             x: 200.0,
             y: 200.0,
             action,
+            event_time_ns: None,
         };
         w.handle_touch(touch(0));
         std::thread::sleep(long_press_duration * 2);
@@ -3711,6 +3718,7 @@ mod tests {
             x: 200.0,
             y: 200.0,
             action: 0,
+            event_time_ns: None,
         });
         std::thread::sleep(long_press_duration * 2);
         assert!(received.lock().is_empty());
@@ -3722,12 +3730,14 @@ mod tests {
             x: 220.0,
             y: 200.0,
             action: 2,
+            event_time_ns: None,
         });
         w.handle_touch(TouchPoint {
             id: 1,
             x: 220.0,
             y: 200.0,
             action: 1,
+            event_time_ns: None,
         });
         dispatcher.flush_main_thread_tasks();
 

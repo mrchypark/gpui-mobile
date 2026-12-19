@@ -1082,7 +1082,7 @@ fn process_input_events(app: &AndroidApp) {
                             if action == MotionAction::Cancel {
                                 let native = NATIVE_TOUCH_ROUTE.with(|route| route.borrow_mut().route(false, true, || false));
                                 if native { return android_activity::InputStatus::Unhandled; }
-                                win.handle_touch(crate::android::TouchPoint { id: 0, x: 0.0, y: 0.0, action: AMOTION_EVENT_ACTION_CANCEL });
+                                win.handle_touch(crate::android::TouchPoint { id: 0, x: 0.0, y: 0.0, action: AMOTION_EVENT_ACTION_CANCEL, event_time_ns: None });
                                 return android_activity::InputStatus::Handled;
                             }
 
@@ -1162,6 +1162,7 @@ fn process_input_events(app: &AndroidApp) {
                                     x: pointer.x(),
                                     y: pointer.y(),
                                     action: touch_action,
+                                    event_time_ns: Some(motion_event.event_time()),
                                 };
 
                                 log::debug!(

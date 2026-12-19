@@ -241,6 +241,9 @@ pub struct TouchPoint {
     pub y: f32,
     /// `AMOTION_EVENT_ACTION_*` action masked to a single pointer.
     pub action: u32,
+    /// When the hardware sampled the touch, in `System.nanoTime()`'s time
+    /// base (`CLOCK_MONOTONIC`), if the source reports it.
+    pub event_time_ns: Option<i64>,
 }
 
 // ── shared logging helper ─────────────────────────────────────────────────────
