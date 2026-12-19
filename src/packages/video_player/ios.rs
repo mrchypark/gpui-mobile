@@ -1,5 +1,6 @@
 use super::VideoInfo;
-use objc2::encode::{Encode, Encoding, RefEncode};
+use crate::ios::cg_types::ObjcCGSize;
+use crate::ios::cm_types::CMTime;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use std::collections::HashMap;
@@ -97,13 +98,8 @@ fn load_source(id: u32, source: &str, file: bool) -> Result<VideoInfo, String> {
 }
 
 fn load_source_inner(id: u32, source: &str, file: bool) -> Result<VideoInfo, String> {
-    unsafe {
-        let main: bool = msg_send![class!(NSThread), isMainThread];
-        if main {
-            return Err("Load media from a worker thread".into());
-        }
-    }
-    let item = with_player(id, |entry| unsafe {
+    crate::ios::util::ensure_off_main_thread("video_player")?;
+    let (player, item) = with_player(id, |entry| unsafe {
         let text = make_nsstring(source);
         let url: *mut AnyObject = if file {
             msg_send![class!(NSURL), fileURLWithPath: text]
@@ -121,12 +117,16 @@ fn load_source_inner(id: u32, source: &str, file: bool) -> Result<VideoInfo, Str
         let _: () = msg_send![entry.player, removeAllItems];
         let _: () = msg_send![entry.player, replaceCurrentItemWithPlayerItem: item];
         let _: () = msg_send![entry.player, setActionAtItemEnd: 1isize];
+        let player = objc2::rc::Retained::retain(entry.player)
+            .ok_or_else(|| "Failed to retain AVPlayer".to_string())?;
         let _: *mut AnyObject = msg_send![item, retain];
-        Ok(LoadingItem(item))
+        Ok((player, LoadingItem(item)))
     })?;
     // No registry lock while native loading waits. Disposal/source replacement can
-    // proceed, and the retained item remains alive until this operation returns.
-    if let Err(error) = unsafe { wait_for_item_ready(item.0) } {
+    // proceed, and the retained player + item remain alive until this operation returns.
+    if let Err(error) =
+        unsafe { wait_for_item_ready(objc2::rc::Retained::as_ptr(&player).cast_mut(), item.0) }
+    {
         // Timeout can leave status Unknown; discard this load before later play,
         // but never discard a concurrently installed replacement.
         let _ = with_player(id, |entry| unsafe {
@@ -182,7 +182,7 @@ pub fn pause(id: u32) -> Result<(), String> {
 pub fn seek(id: u32, position_ms: u64) -> Result<(), String> {
     with_player(id, |entry| {
         unsafe {
-            let time = make_cmtime(position_ms);
+            let time = CMTime::from_millis(position_ms);
             let _: () = msg_send![entry.player, seekToTime: time];
         }
         Ok(())
@@ -221,7 +221,7 @@ pub fn set_looping(id: u32, looping: bool) -> Result<(), String> {
 pub fn position(id: u32) -> Result<u64, String> {
     with_player(id, |entry| unsafe {
         let time: CMTime = msg_send![entry.player, currentTime];
-        Ok(cmtime_to_ms(time))
+        Ok(time.as_millis())
     })
 }
 
@@ -232,7 +232,7 @@ pub fn duration(id: u32) -> Result<u64, String> {
             return Err("No current item".into());
         }
         let dur: CMTime = msg_send![item, duration];
-        Ok(cmtime_to_ms(dur))
+        Ok(dur.as_millis())
     })
 }
 
@@ -242,7 +242,7 @@ pub fn video_size(id: u32) -> Result<(u32, u32), String> {
         if item.is_null() {
             return Err("No current item".into());
         }
-        let size: CGSize = msg_send![item, presentationSize];
+        let size: ObjcCGSize = msg_send![item, presentationSize];
         Ok((size.width as u32, size.height as u32))
     })
 }
@@ -268,89 +268,23 @@ pub fn dispose(id: u32) -> Result<(), String> {
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-/// CMTime layout as used by AVFoundation.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-struct CMTime {
-    value: i64,
-    timescale: i32,
-    flags: u32,
-    epoch: i64,
-}
-
-unsafe impl Encode for CMTime {
-    const ENCODING: Encoding = Encoding::Struct(
-        "?",
-        &[
-            Encoding::LongLong,
-            Encoding::Int,
-            Encoding::UInt,
-            Encoding::LongLong,
-        ],
-    );
-}
-
-unsafe impl RefEncode for CMTime {
-    const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
-}
-
-/// CGSize layout.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-struct CGSize {
-    width: f64,
-    height: f64,
-}
-
-unsafe impl Encode for CGSize {
-    const ENCODING: Encoding = Encoding::Struct("CGSize", &[Encoding::Double, Encoding::Double]);
-}
-
-unsafe impl RefEncode for CGSize {
-    const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
-}
-
-/// CMTime flag indicating a valid time.
-const CMTIME_FLAGS_VALID: u32 = 1;
-/// CMTime flag indicating positive infinity.
-const CMTIME_FLAGS_POSITIVE_INFINITY: u32 = 4;
-
-/// Create a CMTime from milliseconds.
-fn make_cmtime(ms: u64) -> CMTime {
-    CMTime {
-        value: ms as i64,
-        timescale: 1000,
-        flags: CMTIME_FLAGS_VALID,
-        epoch: 0,
-    }
-}
-
-/// Convert a CMTime to milliseconds.
-fn cmtime_to_ms(time: CMTime) -> u64 {
-    if time.flags & CMTIME_FLAGS_VALID == 0 {
-        return 0;
-    }
-    if time.flags & CMTIME_FLAGS_POSITIVE_INFINITY != 0 {
-        return 0;
-    }
-    if time.timescale <= 0 {
-        return 0;
-    }
-    ((time.value as f64 / time.timescale as f64) * 1000.0).max(0.0) as u64
-}
-
 unsafe fn make_nsstring(s: &str) -> *mut AnyObject {
     crate::ios::util::nsstring(s)
 }
 
-/// Wait (up to 5 seconds) for the current AVPlayerItem to reach ReadyToPlay status.
-unsafe fn wait_for_item_ready(item: *mut AnyObject) -> Result<(), String> {
+/// Wait (up to 5 seconds) for `player`'s AVPlayerItem `item` to reach
+/// ReadyToPlay status; give up at once when a later load replaces it.
+unsafe fn wait_for_item_ready(player: *mut AnyObject, item: *mut AnyObject) -> Result<(), String> {
     if item.is_null() {
         return Err("No player item".into());
     }
 
     // AVPlayerItemStatus: 0 = Unknown, 1 = ReadyToPlay, 2 = Failed
     for _ in 0..100 {
+        let current: *mut AnyObject = msg_send![player, currentItem];
+        if current != item {
+            return Err("Replaced by a later load".into());
+        }
         let status: i64 = msg_send![item, status];
         match status {
             1 => return Ok(()),
@@ -369,10 +303,10 @@ unsafe fn get_video_info(player: *mut AnyObject) -> Result<VideoInfo, String> {
     }
 
     let dur: CMTime = msg_send![item, duration];
-    let size: CGSize = msg_send![item, presentationSize];
+    let size: ObjcCGSize = msg_send![item, presentationSize];
 
     Ok(VideoInfo {
-        duration_ms: cmtime_to_ms(dur),
+        duration_ms: dur.as_millis(),
         width: size.width as u32,
         height: size.height as u32,
     })

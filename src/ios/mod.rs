@@ -9,6 +9,8 @@
 
 mod accessibility;
 pub(crate) mod cg_types;
+#[cfg(any(feature = "audio", feature = "video_player"))]
+pub(crate) mod cm_types;
 mod color_picker;
 mod dispatcher;
 mod display;
