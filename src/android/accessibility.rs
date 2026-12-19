@@ -35,7 +35,7 @@ use accesskit_android::jni::{
     Env, JavaVM,
 };
 use gpui::{
-    accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate},
+    accesskit::{ActionHandler, ActionRequest, ActivationHandler, Affine, TreeUpdate},
     A11yCallbacks,
 };
 
@@ -118,10 +118,59 @@ pub(super) fn init(callbacks: &Handlers) {
         .attach();
 }
 
+/// Where the accessibility host view sits in the window, in physical pixels.
+/// See [`set_host_offset`].
+static HOST_OFFSET: Mutex<(f64, f64)> = Mutex::new((0.0, 0.0));
+
+/// Records where the accessibility host view sits in the window.
+///
+/// NativeActivity draws into the whole window surface, so GPUI's bounds are
+/// relative to the window's origin. `accesskit_android` adds the host view's
+/// position on screen to them, so when the host view is laid out below the
+/// status bar (or beside a display cutout), translating the root node by
+/// `(-dx, -dy)` keeps TalkBack and UiAutomator hit testing aligned.
+pub(crate) fn set_host_offset(x: f64, y: f64) {
+    let changed = {
+        let mut offset = HOST_OFFSET.lock().expect("poisoned");
+        let changed = *offset != (x, y);
+        *offset = (x, y);
+        changed
+    };
+    if changed && is_accessibility_enabled() {
+        crate::mark_text_input_dirty();
+    }
+}
+
+/// Moves the tree from window coordinates to the host view's coordinates by
+/// subtracting the host view's offset in the window.
+fn fix_root(mut update: TreeUpdate, (dx, dy): (f64, f64)) -> TreeUpdate {
+    if dx == 0.0 && dy == 0.0 {
+        return update;
+    }
+    let Some(root) = update.tree.as_ref().map(|tree| tree.root) else {
+        return update;
+    };
+    for (id, node) in &mut update.nodes {
+        if *id != root {
+            continue;
+        }
+        let shift = Affine::translate((-dx, -dy));
+        let transform = match node.transform() {
+            Some(existing) => shift * *existing,
+            None => shift,
+        };
+        node.set_transform(transform);
+        break;
+    }
+    update
+}
+
 /// `PlatformWindow::a11y_tree_update`, on the GPUI thread that called [`init`].
 pub(super) fn update(callbacks: &Handlers, tree: TreeUpdate) {
     // Outside the lock: a JNI call every frame should not hold up `init`.
     let enabled = is_accessibility_enabled();
+    let offset = *HOST_OFFSET.lock().expect("poisoned");
+    let tree = fix_root(tree, offset);
     let mut bridge = BRIDGE.lock().expect("poisoned");
     let Some(bridge) = bridge
         .as_mut()
@@ -388,4 +437,37 @@ fn host_view<'local>(
         &[CONTENT_VIEW_ID.into()],
     )?
     .l()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::accesskit::{Node, NodeId, Role, Tree};
+
+    fn update_with_root(root_node: Node) -> TreeUpdate {
+        let root_id = NodeId(1);
+        TreeUpdate {
+            nodes: vec![(root_id, root_node)],
+            tree: Some(Tree::new(root_id)),
+            tree_id: gpui::accesskit::TreeId::ROOT,
+            focus: root_id,
+        }
+    }
+
+    #[test]
+    fn fix_root_is_noop_at_zero_offset() {
+        let update = update_with_root(Node::new(Role::Window));
+        let fixed = fix_root(update, (0.0, 0.0));
+        assert!(fixed.nodes[0].1.transform().is_none());
+    }
+
+    #[test]
+    fn fix_root_translates_root_by_negative_host_offset() {
+        let update = update_with_root(Node::new(Role::Window));
+        let fixed = fix_root(update, (12.0, 96.0));
+        assert_eq!(
+            fixed.nodes[0].1.transform(),
+            Some(&Affine::translate((-12.0, -96.0)))
+        );
+    }
 }

@@ -7,7 +7,9 @@ import android.text.Editable;
 import android.text.Selection;
 import android.text.TextWatcher;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
@@ -18,6 +20,10 @@ import android.widget.EditText;
 /** NativeActivity with a UI-thread InputConnection for multistage IMEs. */
 public class GpuiInputActivity extends NativeActivity {
     private InputProxy input;
+    private View a11yHost;
+    private ViewTreeObserver.OnGlobalLayoutListener a11yHostLayout;
+    private int a11yHostX = Integer.MIN_VALUE;
+    private int a11yHostY = Integer.MIN_VALUE;
 
     @Override protected void onCreate(Bundle state) {
         // NativeActivity's dlopen alone does not register JNI native methods.
@@ -29,6 +35,36 @@ public class GpuiInputActivity extends NativeActivity {
             throw new IllegalStateException(error);
         }
         super.onCreate(state);
+        trackA11yHostOffset(getWindow().getDecorView());
+    }
+
+    @Override protected void onDestroy() {
+        if (a11yHost != null && a11yHostLayout != null) {
+            ViewTreeObserver observer = a11yHost.getViewTreeObserver();
+            if (observer.isAlive()) observer.removeOnGlobalLayoutListener(a11yHostLayout);
+            a11yHost = null;
+            a11yHostLayout = null;
+        }
+        super.onDestroy();
+    }
+
+    private void trackA11yHostOffset(View host) {
+        if (host == null || a11yHostLayout != null) return;
+        a11yHost = host;
+        a11yHostLayout = () -> reportA11yHostOffset(host);
+        host.getViewTreeObserver().addOnGlobalLayoutListener(a11yHostLayout);
+        reportA11yHostOffset(host);
+    }
+
+    private void reportA11yHostOffset(View host) {
+        int[] location = new int[2];
+        host.getLocationInWindow(location);
+        if (location[0] == a11yHostX && location[1] == a11yHostY) return;
+        a11yHostX = location[0];
+        a11yHostY = location[1];
+        try {
+            nativeA11yHostOffset(a11yHostX, a11yHostY);
+        } catch (UnsatisfiedLinkError ignored) {}
     }
 
     public void gpuiShowKeyboard(int inputType, int imeOptions, long session) {
@@ -227,4 +263,6 @@ public class GpuiInputActivity extends NativeActivity {
     }
 
     private static native void nativeIme(long session, int kind, String text, int start, int end);
+
+    private static native void nativeA11yHostOffset(int x, int y);
 }

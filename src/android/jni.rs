@@ -2975,6 +2975,21 @@ pub extern "C" fn Java_dev_gpui_mobile_GpuiKeyboard_deleteBefore(
 ///
 /// The Java UI thread only copies the event; [`super::host`] applies it on the
 /// GPUI render thread after validating the current IME session and editor.
+/// `GpuiInputActivity`'s layout listener on the accessibility host view: where
+/// that view sits in the window, in physical pixels (see `accessibility::set_host_offset`).
+///
+/// # Safety
+/// Called by JNI on the UI thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeA11yHostOffset(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    x: i32,
+    y: i32,
+) {
+    super::accessibility::set_host_offset(f64::from(x), f64::from(y));
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeIme(
     _env: *mut c_void,
