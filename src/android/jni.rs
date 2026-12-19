@@ -1312,7 +1312,20 @@ pub fn run_event_loop(app: &AndroidApp) {
             && app_is_active
             && !TERM_WINDOW_PENDING.load(Ordering::Relaxed)
             && !INIT_WINDOW_PENDING.load(Ordering::Relaxed);
-        let timeout = super::frame_source::poll_timeout(None, can_draw);
+        // A drain_events poll after rendering or a lifecycle callback can
+        // consume the only wake for a whole batch of foreground tasks.
+        let current_platform = platform();
+        let timeout = if current_platform
+            .as_ref()
+            .is_some_and(|p| p.has_main_thread_tasks())
+        {
+            std::time::Duration::ZERO
+        } else {
+            super::frame_source::poll_timeout(
+                current_platform.and_then(|p| p.next_delayed_due()),
+                can_draw,
+            )
+        };
         app.poll_events(Some(timeout), |event| match event {
             PollEvent::Main(main_event) => {
                 handle_main_event(&app, main_event);

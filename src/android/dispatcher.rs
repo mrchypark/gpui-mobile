@@ -302,16 +302,25 @@ impl AndroidDispatcher {
         self.push_main_task(Box::new(f));
     }
 
-    /// Queues `task` for the main thread and wakes its loop. Wakes even when
-    /// called on the main thread: a task queued outside
-    /// `flush_main_thread_tasks` (from input or rendering) must not wait for
-    /// an unrelated wakeup.
+    /// Wake the loop when the queue becomes nonempty, even if the main
+    /// thread itself posted the task during input or rendering.
     fn push_main_task(&self, task: BoxedTask) {
         if self.shutdown.load(Ordering::Relaxed) {
             return;
         }
-        self.main_queue.lock().push_back(task);
-        self.wake_looper();
+        let mut queue = self.main_queue.lock();
+        let wake = queue.is_empty();
+        queue.push_back(task);
+        drop(queue);
+        // The first task wakes the loop, which drains the entire queue.
+        if wake {
+            self.wake_looper();
+        }
+    }
+
+    /// An event drain can consume the wake before the loop runs the tasks.
+    pub(crate) fn has_main_thread_tasks(&self) -> bool {
+        !self.main_queue.lock().is_empty()
     }
 
     /// Interrupts a main loop blocked on the looper so it drains the main queue.
