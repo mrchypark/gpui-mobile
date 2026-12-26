@@ -1455,6 +1455,37 @@ impl IosWindow {
     pub(crate) fn register_with_ffi(&self) {
         self.inner.register_with_ffi();
     }
+
+    /// Enable or disable transparent compositing over underlay platform views.
+    ///
+    /// When `transparent` is `true`, the Metal layer and backing `UIView` are
+    /// marked non-opaque with a clear background so views inserted below the
+    /// Metal view (e.g., `PlatformViewLayer::BelowGpui` camera previews) show
+    /// through transparent GPUI regions.
+    pub fn set_transparent(&self, transparent: bool) {
+        if self.inner.transparent.get() == transparent {
+            return;
+        }
+        self.inner.transparent.set(transparent);
+        unsafe {
+            let opaque = objc2::runtime::Bool::new(!transparent);
+            let _: () = msg_send![self.inner.view, setOpaque: opaque];
+            let layer: *mut AnyObject = msg_send![self.inner.view, layer];
+            if !layer.is_null() {
+                let _: () = msg_send![layer, setOpaque: opaque];
+            }
+            if transparent {
+                let clear: *mut AnyObject = msg_send![class!(UIColor), clearColor];
+                let _: () = msg_send![self.inner.view, setBackgroundColor: clear];
+            } else {
+                let bg: *mut AnyObject = msg_send![class!(UIColor), systemBackgroundColor];
+                let _: () = msg_send![self.inner.view, setBackgroundColor: bg];
+            }
+        }
+        if let Some(renderer) = self.inner.renderer.lock().as_mut() {
+            renderer.update_transparency(transparent);
+        }
+    }
 }
 
 #[allow(clippy::type_complexity)]
@@ -1548,6 +1579,8 @@ pub(crate) struct IosWindowInner {
     /// conflicting with the outer `&self` borrow.
     renderer: Mutex<Option<WgpuRenderer>>,
     gpu_context: GpuContext,
+    /// Whether the Metal surface composites transparently over underlay views.
+    transparent: Cell<bool>,
 }
 
 // Required for raw_window_handle
@@ -1776,7 +1809,7 @@ impl IosWindowInner {
                         DevicePixels((bounds.width * scale) as i32),
                         DevicePixels((bounds.height * scale) as i32),
                     ),
-                    transparent: false,
+                    transparent: self.transparent.get(),
                     preferred_present_mode: None,
                 };
                 let mut renderer = self.renderer.lock();
@@ -2039,6 +2072,7 @@ impl IosWindowInner {
                 momentum_scroller: RefCell::new(MomentumScroller::new()),
                 renderer: Mutex::new(None),
                 gpu_context: Rc::new(RefCell::new(None)),
+                transparent: Cell::new(false),
             };
 
             // Create the wgpu renderer using the Metal backend.
@@ -2049,7 +2083,7 @@ impl IosWindowInner {
             // WgpuContext with that instance, and finally create the renderer.
             let config = WgpuSurfaceConfig {
                 size: size(DevicePixels(pixel_w), DevicePixels(pixel_h)),
-                transparent: false,
+                transparent: ios_window.transparent.get(),
                 preferred_present_mode: None,
             };
 
@@ -3582,11 +3616,19 @@ impl PlatformWindow for IosWindow {
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
-        WindowBackgroundAppearance::Opaque
+        if self.inner.transparent.get() {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Opaque
+        }
     }
 
-    fn set_background_appearance(&self, _background_appearance: WindowBackgroundAppearance) {
-        // Could adjust view background color
+    fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
+        let transparent = matches!(
+            background_appearance,
+            WindowBackgroundAppearance::Transparent | WindowBackgroundAppearance::Blurred
+        );
+        self.set_transparent(transparent);
     }
 
     fn minimize(&self) {

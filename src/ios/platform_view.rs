@@ -6,7 +6,8 @@
 //! element is painted.
 
 use crate::platform_view::{
-    PlatformView, PlatformViewBounds, PlatformViewFactory, PlatformViewId, PlatformViewParams,
+    PlatformView, PlatformViewBounds, PlatformViewFactory, PlatformViewId, PlatformViewLayer,
+    PlatformViewParams,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,6 +26,7 @@ use std::sync::{Mutex, OnceLock};
 pub(crate) struct NativeView {
     pub pointer: usize,
     view_type: String,
+    pub layer: PlatformViewLayer,
     // MKMapView retains these annotations; this table only indexes them.
     pub markers: HashMap<String, usize>,
 }
@@ -49,16 +51,31 @@ pub(crate) fn attach_to_paint_window(
     let RawWindowHandle::UiKit(handle) = handle.as_raw() else {
         return Err("Paint window does not have a UIKit view".into());
     };
-    let pointer = native_views()
+    let (pointer, layer) = native_views()
         .lock()
         .map_err(|_| "Native view registry poisoned")?
         .get(&id)
-        .ok_or("Native view is disposed or missing")?
-        .pointer;
-    unsafe { attach_above_metal(pointer as *mut AnyObject, handle.ui_view.as_ptr().cast()) }
+        .map(|entry| (entry.pointer, entry.layer))
+        .ok_or("Native view is disposed or missing")?;
+    unsafe {
+        attach_relative_to_metal(
+            pointer as *mut AnyObject,
+            handle.ui_view.as_ptr().cast(),
+            layer,
+        )
+    }
 }
 
+#[cfg(test)]
 unsafe fn attach_above_metal(view: *mut AnyObject, metal: *mut AnyObject) -> Result<(), String> {
+    attach_relative_to_metal(view, metal, PlatformViewLayer::AboveGpui)
+}
+
+unsafe fn attach_relative_to_metal(
+    view: *mut AnyObject,
+    metal: *mut AnyObject,
+    layer: PlatformViewLayer,
+) -> Result<(), String> {
     let parent: *mut AnyObject = msg_send![metal, superview];
     if parent.is_null() {
         return Err("Paint window's Metal view has no superview".into());
@@ -66,7 +83,14 @@ unsafe fn attach_above_metal(view: *mut AnyObject, metal: *mut AnyObject) -> Res
     let current: *mut AnyObject = msg_send![view, superview];
     if current != parent {
         // UIKit reparents the view if this element has moved to another window.
-        let _: () = msg_send![parent, insertSubview: view, aboveSubview: metal];
+        match layer {
+            PlatformViewLayer::AboveGpui => {
+                let _: () = msg_send![parent, insertSubview: view, aboveSubview: metal];
+            }
+            PlatformViewLayer::BelowGpui => {
+                let _: () = msg_send![parent, insertSubview: view, belowSubview: metal];
+            }
+        }
     }
     Ok(())
 }
@@ -155,6 +179,7 @@ impl IosPlatformView {
     pub fn new(view_type: &str, params: &PlatformViewParams) -> Result<Self, String> {
         let id = PlatformViewId::next();
 
+        let layer = params.layer;
         let native_view = on_main(|| {
             let pointer = Self::create_native_view(view_type, &params.bounds, params)? as usize;
             native_views().lock().unwrap().insert(
@@ -162,6 +187,7 @@ impl IosPlatformView {
                 NativeView {
                     pointer,
                     view_type: view_type.into(),
+                    layer,
                     markers: HashMap::new(),
                 },
             );

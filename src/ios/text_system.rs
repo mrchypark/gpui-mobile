@@ -926,3 +926,61 @@ mod lenient_font_attributes {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn korean_and_emoji_shape_and_rasterize() {
+        let text_system = IosTextSystem::new();
+        let font = text_system
+            .font_id(&gpui::font(".SystemUIFont"))
+            .expect("system font");
+        for text in ["ㅁ", "ㄱ", "ㄴ", "ᄆ", "마", "가", "한글", "Aㅁ🙂"] {
+            let line = text_system.layout_line(
+                text,
+                px(18.),
+                &[FontRun {
+                    len: text.len(),
+                    font_id: font,
+                }],
+            );
+            assert!(!line.runs.is_empty(), "no runs for {text:?}");
+            for run in &line.runs {
+                for glyph in &run.glyphs {
+                    assert_ne!(glyph.id.0, 0, "missing glyph for {text:?}: {glyph:?}");
+                    let params = RenderGlyphParams {
+                        font_id: run.font_id,
+                        glyph_id: glyph.id,
+                        font_size: px(18.),
+                        subpixel_variant: point(0, 0),
+                        scale_factor: 2.,
+                        is_emoji: glyph.is_emoji,
+                        subpixel_rendering: false,
+                        dilation: 0,
+                    };
+                    let bounds = text_system
+                        .glyph_raster_bounds(&params)
+                        .expect("raster bounds");
+                    let (_, bitmap) = text_system
+                        .rasterize_glyph(&params, bounds)
+                        .expect("rasterize");
+                    assert!(
+                        bitmap.iter().any(|byte| *byte != 0),
+                        "empty raster for {text:?}"
+                    );
+                }
+            }
+            if text.contains('🙂') {
+                assert!(
+                    line.runs
+                        .iter()
+                        .flat_map(|run| &run.glyphs)
+                        .any(|glyph| glyph.is_emoji),
+                    "emoji fallback for {text:?}"
+                );
+            }
+        }
+    }
+}

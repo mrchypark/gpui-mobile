@@ -20,6 +20,7 @@
         _motion.accelerometerUpdateInterval = 0.1;
         _motion.gyroUpdateInterval = 0.1;
         _motion.magnetometerUpdateInterval = 0.1;
+        _motion.deviceMotionUpdateInterval = 1.0 / 60.0;
         _altimeter = [CMAltimeter new];
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(applicationStopped:)
             name:UIApplicationDidEnterBackgroundNotification object:nil];
@@ -37,6 +38,7 @@
     [self.motion stopAccelerometerUpdates];
     [self.motion stopGyroUpdates];
     [self.motion stopMagnetometerUpdates];
+    [self.motion stopDeviceMotionUpdates];
     [self.altimeter stopRelativeAltitudeUpdates];
     self.pressureActive = NO;
     self.hasPressure = NO;
@@ -46,6 +48,7 @@
     [_motion stopAccelerometerUpdates];
     [_motion stopGyroUpdates];
     [_motion stopMagnetometerUpdates];
+    [_motion stopDeviceMotionUpdates];
     [_altimeter stopRelativeAltitudeUpdates];
 }
 @end
@@ -66,7 +69,8 @@ unsigned int gpui_sensors_available(void) {
         CMMotionManager *motion = state().motion;
         bits = (motion.accelerometerAvailable ? 1 : 0) |
                (motion.gyroAvailable ? 2 : 0) | (motion.magnetometerAvailable ? 4 : 0) |
-               ([CMAltimeter isRelativeAltitudeAvailable] ? 8 : 0);
+               ([CMAltimeter isRelativeAltitudeAvailable] ? 8 : 0) |
+               (motion.deviceMotionAvailable ? 16 : 0);
     });
     return bits;
 }
@@ -138,4 +142,55 @@ bool gpui_sensors_read(unsigned int type, double *xyz) {
         }
     });
     return valid && isfinite(xyz[0]) && isfinite(xyz[1]) && isfinite(xyz[2]);
+}
+
+// out7: [qx, qy, qz, qw, heading_deg, accuracy_code(0..3), interference(0/1)]
+bool gpui_sensors_read_attitude(double *out7) {
+    if (!out7) return false;
+    __block BOOL valid = NO;
+    on_main(^{
+        GpuiSensorState *s = state();
+        if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground) {
+            [s stop];
+            return;
+        }
+        CMMotionManager *m = s.motion;
+        if (!m.deviceMotionAvailable) return;
+        if (!m.deviceMotionActive) {
+            CMAttitudeReferenceFrame available = [CMMotionManager availableAttitudeReferenceFrames];
+            CMAttitudeReferenceFrame frame = CMAttitudeReferenceFrameXArbitraryZVertical;
+            if (available & CMAttitudeReferenceFrameXTrueNorthZVertical) {
+                frame = CMAttitudeReferenceFrameXTrueNorthZVertical;
+            } else if (available & CMAttitudeReferenceFrameXMagneticNorthZVertical) {
+                frame = CMAttitudeReferenceFrameXMagneticNorthZVertical;
+            } else if (available & CMAttitudeReferenceFrameXArbitraryCorrectedZVertical) {
+                frame = CMAttitudeReferenceFrameXArbitraryCorrectedZVertical;
+            }
+            [m startDeviceMotionUpdatesUsingReferenceFrame:frame];
+            return;
+        }
+        CMDeviceMotion *dm = m.deviceMotion;
+        if (!dm || !dm.attitude) return;
+        CMQuaternion q = dm.attitude.quaternion;
+        double heading = 0.0;
+        if (@available(iOS 11.0, *)) {
+            if (dm.heading >= 0.0) heading = dm.heading;
+        }
+        int accuracy = 0;
+        switch (dm.magneticField.accuracy) {
+            case CMMagneticFieldCalibrationAccuracyLow: accuracy = 1; break;
+            case CMMagneticFieldCalibrationAccuracyMedium: accuracy = 2; break;
+            case CMMagneticFieldCalibrationAccuracyHigh: accuracy = 3; break;
+            default: accuracy = 0; break;
+        }
+        out7[0] = q.x;
+        out7[1] = q.y;
+        out7[2] = q.z;
+        out7[3] = q.w;
+        out7[4] = heading;
+        out7[5] = (double)accuracy;
+        out7[6] = (accuracy <= 1) ? 1.0 : 0.0;
+        valid = YES;
+    });
+    return valid && isfinite(out7[0]) && isfinite(out7[1]) && isfinite(out7[2]) && isfinite(out7[3]);
 }

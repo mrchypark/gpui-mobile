@@ -66,6 +66,17 @@ pub struct PlatformViewBounds {
     pub height: f32,
 }
 
+/// Where a platform view is placed relative to the GPUI rendering surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlatformViewLayer {
+    /// Native view is placed above the GPUI surface (default).
+    #[default]
+    AboveGpui,
+    /// Native view is placed below the GPUI surface so GPUI can render
+    /// transparent HUD/vector overlays on top of it (e.g., live camera AR).
+    BelowGpui,
+}
+
 /// Parameters for creating a platform view.
 #[derive(Debug, Clone, Default)]
 pub struct PlatformViewParams {
@@ -73,6 +84,16 @@ pub struct PlatformViewParams {
     pub bounds: PlatformViewBounds,
     /// Creation arguments (type-specific, e.g. video URL, map coordinates).
     pub creation_params: HashMap<String, String>,
+    /// Z-order layer relative to the GPUI surface.
+    pub layer: PlatformViewLayer,
+}
+
+impl PlatformViewParams {
+    /// Set the z-order layer relative to the GPUI surface.
+    pub fn with_layer(mut self, layer: PlatformViewLayer) -> Self {
+        self.layer = layer;
+        self
+    }
 }
 
 /// Trait representing a live native platform view.

@@ -17,7 +17,7 @@
 //! }
 //! ```
 
-use crate::platform_view::{PlatformViewBounds, PlatformViewHandle};
+use crate::platform_view::{PlatformViewBounds, PlatformViewHandle, PlatformViewLayer};
 use gpui::{div, ParentElement, Styled};
 use std::sync::Arc;
 
@@ -65,6 +65,7 @@ pub struct ManagedPlatformView {
     handle: Option<Arc<PlatformViewHandle>>,
     view_type: String,
     creation_params: std::collections::HashMap<String, String>,
+    layer: PlatformViewLayer,
 }
 
 impl ManagedPlatformView {
@@ -74,12 +75,19 @@ impl ManagedPlatformView {
             handle: None,
             view_type: view_type.into(),
             creation_params: std::collections::HashMap::new(),
+            layer: PlatformViewLayer::AboveGpui,
         }
     }
 
     /// Add a creation parameter.
     pub fn with_param(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.creation_params.insert(key.into(), value.into());
+        self
+    }
+
+    /// Set whether the native view renders above or below the GPUI surface.
+    pub fn with_layer(mut self, layer: PlatformViewLayer) -> Self {
+        self.layer = layer;
         self
     }
 
@@ -93,6 +101,7 @@ impl ManagedPlatformView {
         let params = crate::platform_view::PlatformViewParams {
             bounds: PlatformViewBounds::default(),
             creation_params: self.creation_params.clone(),
+            layer: self.layer,
         };
 
         let handle = Arc::new(registry.create_view(&self.view_type, params)?);

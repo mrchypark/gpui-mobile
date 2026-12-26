@@ -1245,13 +1245,36 @@ impl AndroidWindow {
 
     /// Enable or disable transparent compositing.
     pub fn set_transparent(&self, transparent: bool) {
-        let mut state = self.state.lock();
-        if state.transparent == transparent {
-            return;
+        {
+            let mut state = self.state.lock();
+            if state.transparent == transparent {
+                return;
+            }
+            state.transparent = transparent;
+            if let Some(renderer) = state.renderer.as_mut() {
+                renderer.update_transparency(transparent);
+            }
         }
-        state.transparent = transparent;
-        if let Some(renderer) = state.renderer.as_mut() {
-            renderer.update_transparency(transparent);
+        #[cfg(target_os = "android")]
+        {
+            let _ = super::jni::with_env(|env| {
+                let cls = super::jni::find_app_class(env, "dev.gpui.mobile.GpuiPlatformView")?;
+                let act = super::jni::activity(env)?;
+                env.call_static_method(
+                    &cls,
+                    jni::jni_str!("setGpuiSurfaceTransparent"),
+                    jni::jni_sig!("(Landroid/app/Activity;Z)V"),
+                    &[
+                        jni::objects::JValue::Object(&act),
+                        jni::objects::JValue::Bool(transparent),
+                    ],
+                )
+                .map_err(|e| {
+                    env.exception_clear();
+                    e.to_string()
+                })?;
+                Ok(())
+            });
         }
     }
 
@@ -1941,8 +1964,12 @@ impl PlatformWindow for AndroidPlatformWindow {
         log::debug!("AndroidPlatformWindow::set_title({title})");
     }
 
-    fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {
-        // Could toggle transparency on the renderer, but for now no-op.
+    fn set_background_appearance(&self, background: WindowBackgroundAppearance) {
+        let transparent = matches!(
+            background,
+            WindowBackgroundAppearance::Transparent | WindowBackgroundAppearance::Blurred
+        );
+        self.window.set_transparent(transparent);
     }
 
     fn minimize(&self) {

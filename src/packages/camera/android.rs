@@ -357,6 +357,44 @@ pub fn set_camera(handle: &CameraHandle, camera: &CameraDescription) -> Result<(
     })
 }
 
+pub fn intrinsics(handle: &CameraHandle) -> Result<super::CameraIntrinsics, String> {
+    jni_helpers::with_env(|env| {
+        let cls = jni_helpers::find_app_class(env, HELPER_CLASS)?;
+        let result = env
+            .call_static_method(
+                &cls,
+                jni::jni_str!("getIntrinsics"),
+                jni::jni_sig!("(I)[F"),
+                &[JValue::Int(handle.id as i32)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| {
+                env.exception_clear();
+                e.to_string()
+            })?;
+        if result.is_null() {
+            return Err("Camera intrinsics unavailable".into());
+        }
+        let arr = unsafe { jni::objects::JFloatArray::from_raw(env, result.into_raw() as _) };
+        let mut values = [0.0f32; 9];
+        arr.get_region(env, 0, &mut values).map_err(|e| {
+            env.exception_clear();
+            e.to_string()
+        })?;
+        Ok(super::CameraIntrinsics {
+            horizontal_fov_deg: values[0],
+            vertical_fov_deg: values[1],
+            fx: values[2],
+            fy: values[3],
+            cx: values[4],
+            cy: values[5],
+            width: values[6].max(0.0) as u32,
+            height: values[7].max(0.0) as u32,
+            calibrated: values[8] >= 0.5,
+        })
+    })
+}
+
 pub fn dispose(handle: CameraHandle) -> Result<(), String> {
     jni_helpers::with_env(|env| {
         let cls = jni_helpers::find_app_class(env, HELPER_CLASS)?;

@@ -166,6 +166,7 @@ impl MapView {
         let params = PlatformViewParams {
             bounds: PlatformViewBounds::default(),
             creation_params,
+            ..Default::default()
         };
 
         let handle = PlatformViewRegistry::global().create_view("map", params)?;

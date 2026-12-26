@@ -5,7 +5,8 @@
 //! content view hierarchy and positioned to match GPUI element bounds.
 
 use crate::platform_view::{
-    PlatformView, PlatformViewBounds, PlatformViewFactory, PlatformViewId, PlatformViewParams,
+    PlatformView, PlatformViewBounds, PlatformViewFactory, PlatformViewId, PlatformViewLayer,
+    PlatformViewParams,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -124,12 +125,15 @@ impl AndroidPlatformView {
             drop(bounds);
 
             // Serialize creation_params as "key1=value1|key2=value2"
-            let creation_params_str: String = params
+            let mut pairs: Vec<String> = params
                 .creation_params
                 .iter()
                 .map(|(k, v)| format!("{}={}", encode_parameter(k), encode_parameter(v)))
-                .collect::<Vec<_>>()
-                .join("|");
+                .collect();
+            if params.layer == PlatformViewLayer::BelowGpui {
+                pairs.push("__gpui_layer=below".to_string());
+            }
+            let creation_params_str = pairs.join("|");
             let creation_params_jstr = env.new_string(&creation_params_str).e()?;
 
             let act = activity(env)?;

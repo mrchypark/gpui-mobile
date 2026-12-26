@@ -199,9 +199,22 @@ pub fn create_camera(
     }
 }
 
-/// Start the camera preview (creates a native preview platform view).
+/// Start the camera preview (creates a native preview platform view above GPUI).
 /// On iOS, call this off the main thread; session startup can block.
 pub fn start_preview(handle: &mut CameraHandle) -> Result<(), String> {
+    start_preview_in_layer(handle, crate::platform_view::PlatformViewLayer::AboveGpui)
+}
+
+/// Start the camera preview in the specified z-order layer relative to GPUI.
+///
+/// Use [`crate::platform_view::PlatformViewLayer::BelowGpui`] together with a
+/// transparent GPUI window background to render GPUI HUD/vector overlays above
+/// the live camera feed.
+/// On iOS, call this off the main thread; session startup can block.
+pub fn start_preview_in_layer(
+    handle: &mut CameraHandle,
+    layer: crate::platform_view::PlatformViewLayer,
+) -> Result<(), String> {
     // Dispose existing preview if any
     stop_preview(handle)?;
 
@@ -213,6 +226,7 @@ pub fn start_preview(handle: &mut CameraHandle) -> Result<(), String> {
     let params = PlatformViewParams {
         bounds: PlatformViewBounds::default(),
         creation_params,
+        layer,
     };
 
     #[cfg(target_os = "ios")]
@@ -432,6 +446,82 @@ pub fn set_camera(handle: &CameraHandle, camera: &CameraDescription) -> Result<(
     }
 }
 
+/// Camera optical intrinsics and field of view.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CameraIntrinsics {
+    /// Horizontal field of view in degrees.
+    pub horizontal_fov_deg: f32,
+    /// Vertical field of view in degrees.
+    pub vertical_fov_deg: f32,
+    /// Focal length along X in pixels.
+    pub fx: f32,
+    /// Focal length along Y in pixels.
+    pub fy: f32,
+    /// Principal point X in pixels.
+    pub cx: f32,
+    /// Principal point Y in pixels.
+    pub cy: f32,
+    /// Reference image width in pixels.
+    pub width: u32,
+    /// Reference image height in pixels.
+    pub height: u32,
+    /// `true` if `fx, fy, cx, cy` come from hardware calibration rather than FOV derivation.
+    pub calibrated: bool,
+}
+
+impl CameraIntrinsics {
+    /// Derive pinhole intrinsics and vertical FOV from horizontal FOV (degrees)
+    /// and reference dimensions `(width, height)`.
+    pub fn from_fov_and_size(horizontal_fov_deg: f32, width: u32, height: u32) -> Self {
+        let w = width as f32;
+        let h = height as f32;
+        if !horizontal_fov_deg.is_finite()
+            || horizontal_fov_deg <= 0.0
+            || horizontal_fov_deg >= 180.0
+            || width == 0
+            || height == 0
+        {
+            return Self {
+                width,
+                height,
+                ..Default::default()
+            };
+        }
+        let half_h_rad = (horizontal_fov_deg * 0.5).to_radians();
+        let fx = (w * 0.5) / half_h_rad.tan();
+        let fy = fx;
+        let vfov_deg = 2.0 * ((h * 0.5) / fy).atan().to_degrees();
+        Self {
+            horizontal_fov_deg,
+            vertical_fov_deg: vfov_deg,
+            fx,
+            fy,
+            cx: w * 0.5,
+            cy: h * 0.5,
+            width,
+            height,
+            calibrated: false,
+        }
+    }
+}
+
+/// Query optical intrinsics and FOV for an active camera session.
+pub fn intrinsics(handle: &CameraHandle) -> Result<CameraIntrinsics, String> {
+    #[cfg(target_os = "ios")]
+    {
+        ios::intrinsics(handle)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::intrinsics(handle)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let _ = handle;
+        Err("camera is only available on iOS and Android".into())
+    }
+}
+
 /// Release camera resources.
 /// On iOS this can wait for video finalization; call it off the main thread.
 pub fn dispose(mut handle: CameraHandle) -> Result<(), String> {
@@ -451,5 +541,29 @@ pub fn dispose(mut handle: CameraHandle) -> Result<(), String> {
     {
         let _ = handle;
         Err("camera is only available on iOS and Android".into())
+    }
+}
+
+#[cfg(test)]
+mod intrinsics_tests {
+    use super::*;
+
+    #[test]
+    fn intrinsics_from_fov_computes_pinhole_matrix() {
+        let i = CameraIntrinsics::from_fov_and_size(90.0, 1920, 1080);
+        assert!((i.horizontal_fov_deg - 90.0).abs() < 1e-4);
+        assert!((i.fx - 960.0).abs() < 1e-3);
+        assert!((i.fy - 960.0).abs() < 1e-3);
+        assert!((i.cx - 960.0).abs() < 1e-3);
+        assert!((i.cy - 540.0).abs() < 1e-3);
+        assert!(i.vertical_fov_deg > 50.0 && i.vertical_fov_deg < 65.0);
+        assert!(!i.calibrated);
+    }
+
+    #[test]
+    fn intrinsics_rejects_invalid_fov() {
+        let i = CameraIntrinsics::from_fov_and_size(0.0, 1920, 1080);
+        assert_eq!(i.fx, 0.0);
+        assert_eq!(i.width, 1920);
     }
 }

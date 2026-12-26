@@ -907,5 +907,64 @@ public final class GpuiCamera {
         return view;
     }
 
+    /**
+     * Query camera optical intrinsics and FOV.
+     *
+     * @return float[9] = [hfovDeg, vfovDeg, fx, fy, cx, cy, width, height, calibrated(0/1)],
+     *         or null if unavailable.
+     */
+    public static float[] getIntrinsics(int handleId) {
+        CameraSession session;
+        synchronized (sSessions) {
+            session = sSessions.get(handleId);
+        }
+        if (session == null || session.manager == null || session.cameraId == null) {
+            return null;
+        }
+        try {
+            CameraCharacteristics chars = session.manager.getCameraCharacteristics(session.cameraId);
+            android.graphics.Rect activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            int width = activeArray != null ? activeArray.width() : (session.previewSize != null ? session.previewSize.getWidth() : 0);
+            int height = activeArray != null ? activeArray.height() : (session.previewSize != null ? session.previewSize.getHeight() : 0);
+
+            float hfov = 0f;
+            float vfov = 0f;
+            float[] focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            android.util.SizeF sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+            if (focalLengths != null && focalLengths.length > 0 && focalLengths[0] > 0f && sensorSize != null) {
+                float fl = focalLengths[0];
+                if (sensorSize.getWidth() > 0f) {
+                    hfov = (float) Math.toDegrees(2.0 * Math.atan(sensorSize.getWidth() / (2.0 * fl)));
+                }
+                if (sensorSize.getHeight() > 0f) {
+                    vfov = (float) Math.toDegrees(2.0 * Math.atan(sensorSize.getHeight() / (2.0 * fl)));
+                }
+            }
+
+            float fx = 0f, fy = 0f, cx = width * 0.5f, cy = height * 0.5f;
+            float calibrated = 0f;
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                float[] intr = chars.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+                if (intr != null && intr.length >= 4 && intr[0] > 0f && intr[1] > 0f) {
+                    fx = intr[0];
+                    fy = intr[1];
+                    cx = intr[2];
+                    cy = intr[3];
+                    calibrated = 1f;
+                }
+            }
+            if (calibrated < 0.5f && hfov > 0f && width > 0 && height > 0) {
+                fx = (float) ((width * 0.5) / Math.tan(Math.toRadians(hfov * 0.5)));
+                fy = vfov > 0f
+                    ? (float) ((height * 0.5) / Math.tan(Math.toRadians(vfov * 0.5)))
+                    : fx;
+            }
+            return new float[] { hfov, vfov, fx, fy, cx, cy, (float) width, (float) height, calibrated };
+        } catch (Exception e) {
+            android.util.Log.w(TAG, "getIntrinsics failed", e);
+            return null;
+        }
+    }
+
     private GpuiCamera() {}
 }

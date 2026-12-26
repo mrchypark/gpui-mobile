@@ -47,8 +47,10 @@ public class GpuiPlatformView {
     /** Map of view ID -> FrameLayout container */
     private static final Map<Long, FrameLayout> containers = new HashMap<>();
 
-    /** The root FrameLayout that hosts all platform views */
+    /** The root FrameLayout that hosts overlay platform views (above GPUI). */
     private static FrameLayout rootContainer;
+    /** The root FrameLayout that hosts underlay platform views (below GPUI). */
+    private static FrameLayout underlayContainer;
     private static final Map<Long, Boolean> requestedVisibility = new HashMap<>();
     private static boolean paused;
 
@@ -244,13 +246,26 @@ public class GpuiPlatformView {
                     containers.put(viewId, container);
                     requestedVisibility.put(viewId, true);
                     container.setVisibility(paused ? View.INVISIBLE : View.VISIBLE);
-                    rootContainer.addView(container);
-                    Log.i(TAG, "View created: id=" + viewId + " type=" + viewType);
+                    boolean belowGpui = "below".equals(params.get("__gpui_layer"));
+                    if (belowGpui) {
+                        if (view instanceof android.view.SurfaceView) {
+                            android.view.SurfaceView sv = (android.view.SurfaceView) view;
+                            sv.setZOrderOnTop(false);
+                            sv.setZOrderMediaOverlay(false);
+                        }
+                        ensureUnderlayContainer(activity);
+                        underlayContainer.addView(container);
+                    } else {
+                        rootContainer.addView(container);
+                    }
+                    Log.i(TAG, "View created: id=" + viewId + " type=" + viewType + " below=" + belowGpui);
                     return null;
                 } catch (RuntimeException e) {
                     views.remove(viewId); containers.remove(viewId);
                     requestedVisibility.remove(viewId);
-                    rootContainer.removeView(container); container.removeAllViews();
+                    if (rootContainer != null) rootContainer.removeView(container);
+                    if (underlayContainer != null) underlayContainer.removeView(container);
+                    container.removeAllViews();
                     destroyNative(view);
                     throw e;
                 }
@@ -259,6 +274,78 @@ public class GpuiPlatformView {
             });
         } catch (Exception e) { return failure(e); }
         catch (LinkageError e) { return "Native map SDK missing: add com.google.android.gms:play-services-maps:20.0.0 (" + e + ")"; }
+    }
+
+    /**
+     * Ensure the underlay container exists behind the GPUI surface in the
+     * activity's content view hierarchy, and configure the window for
+     * translucent compositing so GPUI can render overlays on top of it.
+     */
+    private static void ensureUnderlayContainer(Activity activity) {
+        if (underlayContainer != null) {
+            return;
+        }
+        setGpuiSurfaceTransparentOnMain(activity, true);
+        underlayContainer = new FrameLayout(activity);
+        underlayContainer.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        View content = activity.findViewById(android.R.id.content);
+        if (content instanceof ViewGroup) {
+            ((ViewGroup) content).addView(underlayContainer, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        } else {
+            activity.addContentView(underlayContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        }
+        Log.i(TAG, "Underlay container created behind GPUI surface");
+    }
+
+    /**
+     * Toggle translucent pixel format on the Activity window so transparent
+     * GPUI regions reveal underlay platform views (e.g., live camera preview).
+     */
+    public static void setGpuiSurfaceTransparent(Activity activity, boolean transparent) {
+        if (activity == null) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            setGpuiSurfaceTransparentOnMain(activity, transparent);
+        } else {
+            mainHandler.post(() -> setGpuiSurfaceTransparentOnMain(activity, transparent));
+        }
+    }
+
+    private static void setGpuiSurfaceTransparentOnMain(Activity activity, boolean transparent) {
+        if (activity == null || activity.getWindow() == null) return;
+        activity.getWindow().setFormat(transparent
+            ? android.graphics.PixelFormat.TRANSLUCENT
+            : android.graphics.PixelFormat.OPAQUE);
+        View decor = activity.getWindow().getDecorView();
+        configureGpuiSurfaceViews(decor, transparent);
+    }
+
+    private static void configureGpuiSurfaceViews(View root, boolean transparent) {
+        if (root == null || root == rootContainer || root == underlayContainer) return;
+        if (root instanceof android.view.SurfaceView) {
+            android.view.SurfaceView sv = (android.view.SurfaceView) root;
+            sv.setZOrderMediaOverlay(transparent);
+            if (sv.getHolder() != null) {
+                sv.getHolder().setFormat(transparent
+                    ? android.graphics.PixelFormat.TRANSLUCENT
+                    : android.graphics.PixelFormat.OPAQUE);
+            }
+            return;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                configureGpuiSurfaceViews(vg.getChildAt(i), transparent);
+            }
+        }
     }
 
     /**
@@ -637,6 +724,9 @@ public class GpuiPlatformView {
                 if (rootContainer != null) {
                     rootContainer.removeView(container);
                 }
+                if (underlayContainer != null) {
+                    underlayContainer.removeView(container);
+                }
                 container.removeAllViews();
                 containers.remove(viewId);
             }
@@ -722,6 +812,9 @@ public class GpuiPlatformView {
                 if (rootContainer != null) {
                     rootContainer.removeView(container);
                 }
+                if (underlayContainer != null) {
+                    underlayContainer.removeView(container);
+                }
                 container.removeAllViews();
             }
             for (View view : views.values()) destroyNative(view);
@@ -733,6 +826,11 @@ public class GpuiPlatformView {
                 android.view.ViewParent parent = rootContainer.getParent();
                 if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(rootContainer);
                 rootContainer = null;
+            }
+            if (underlayContainer != null) {
+                android.view.ViewParent parent = underlayContainer.getParent();
+                if (parent instanceof ViewGroup) ((ViewGroup) parent).removeView(underlayContainer);
+                underlayContainer = null;
             }
             Log.i(TAG, "All platform views disposed");
     }

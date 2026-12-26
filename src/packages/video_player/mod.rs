@@ -357,6 +357,7 @@ impl VideoPlayer {
         let params = PlatformViewParams {
             bounds,
             creation_params,
+            ..Default::default()
         };
 
         let handle = PlatformViewRegistry::global().create_view("video_player", params)?;

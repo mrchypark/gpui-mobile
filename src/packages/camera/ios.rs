@@ -1222,6 +1222,56 @@ pub fn dispose(handle: CameraHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Query optical intrinsics and FOV from the active `AVCaptureDevice` format.
+pub fn intrinsics(handle: &CameraHandle) -> Result<super::CameraIntrinsics, String> {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CMVideoDimensions {
+        width: i32,
+        height: i32,
+    }
+    extern "C" {
+        fn CMVideoFormatDescriptionGetDimensions(
+            desc: *const std::ffi::c_void,
+        ) -> CMVideoDimensions;
+    }
+
+    let device = {
+        let guard = sessions();
+        let state = guard
+            .as_ref()
+            .unwrap()
+            .get(&handle.id)
+            .ok_or_else(|| "Invalid camera handle".to_string())?;
+        if state.device.is_null() {
+            return Err("Camera device is not initialized".into());
+        }
+        unsafe { RetainedObject::retain(state.device) }
+    };
+
+    unsafe {
+        let format: *mut AnyObject = msg_send![device.as_ptr(), activeFormat];
+        if format.is_null() {
+            return Err("Camera has no activeFormat".into());
+        }
+        let hfov_deg: f32 = msg_send![format, videoFieldOfView];
+        let desc: *const std::ffi::c_void = msg_send![format, formatDescription];
+        let dims = if desc.is_null() {
+            CMVideoDimensions {
+                width: 0,
+                height: 0,
+            }
+        } else {
+            CMVideoFormatDescriptionGetDimensions(desc)
+        };
+        let width = dims.width.max(0) as u32;
+        let height = dims.height.max(0) as u32;
+        Ok(super::CameraIntrinsics::from_fov_and_size(
+            hfov_deg, width, height,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

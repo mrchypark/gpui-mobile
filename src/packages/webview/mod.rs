@@ -111,6 +111,7 @@ pub fn load_url(url: &str, settings: &WebViewSettings) -> Result<WebViewHandle, 
             height: 0.0,
         },
         creation_params: params_map,
+        ..Default::default()
     };
 
     let handle = PlatformViewRegistry::global().create_view("webview", params)?;
@@ -135,6 +136,7 @@ pub fn load_html(html: &str, settings: &WebViewSettings) -> Result<WebViewHandle
             height: 0.0,
         },
         creation_params: params_map,
+        ..Default::default()
     };
 
     let handle = PlatformViewRegistry::global().create_view("webview", params)?;
