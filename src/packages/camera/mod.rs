@@ -522,9 +522,161 @@ pub fn intrinsics(handle: &CameraHandle) -> Result<CameraIntrinsics, String> {
     }
 }
 
+/// Pixel format of a live camera analysis frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameFormat {
+    /// 8-bit single-plane luma/grayscale (`bytes_per_row * height` bytes).
+    Grayscale8 = 0,
+    /// 32-bit BGRA (`bytes_per_row * height` bytes, 4 bytes per pixel).
+    Bgra8888 = 1,
+    /// Tightly packed NV21 (Y plane followed by interleaved VU plane).
+    Nv21 = 2,
+}
+
+impl FrameFormat {
+    #[cfg(any(target_os = "ios", target_os = "android", test))]
+    #[allow(dead_code)]
+    pub(crate) fn from_code(code: u32) -> Self {
+        match code {
+            1 => Self::Bgra8888,
+            2 => Self::Nv21,
+            _ => Self::Grayscale8,
+        }
+    }
+}
+
+/// Configuration for the throttled live camera analysis frame stream.
+#[derive(Debug, Clone, Copy)]
+pub struct FrameStreamConfig {
+    /// Maximum delivery rate in frames per second (e.g. `10.0` for AprilTag/QR).
+    pub max_fps: f32,
+    /// Preferred pixel format (`Grayscale8` is supported natively on iOS and Android).
+    pub format: FrameFormat,
+}
+
+impl Default for FrameStreamConfig {
+    fn default() -> Self {
+        Self {
+            max_fps: 10.0,
+            format: FrameFormat::Grayscale8,
+        }
+    }
+}
+
+/// A single live analysis frame delivered from the camera pipeline.
+#[derive(Debug, Clone)]
+pub struct CameraFrame {
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_row: u32,
+    pub format: FrameFormat,
+    /// Monotonic capture timestamp in nanoseconds.
+    pub timestamp_ns: u64,
+    pub data: Vec<u8>,
+}
+
+struct FrameCallbackSlot {
+    min_interval_ns: u64,
+    last_delivered_ns: u64,
+    callback: Box<dyn FnMut(CameraFrame) + Send + 'static>,
+}
+
+static FRAME_CALLBACKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<usize, FrameCallbackSlot>>,
+> = std::sync::OnceLock::new();
+
+fn frame_callbacks(
+) -> &'static std::sync::Mutex<std::collections::HashMap<usize, FrameCallbackSlot>> {
+    FRAME_CALLBACKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+pub(crate) fn dispatch_frame(handle_id: usize, frame: CameraFrame) {
+    let mut map = match frame_callbacks().lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    let Some(slot) = map.get_mut(&handle_id) else {
+        return;
+    };
+    if slot.min_interval_ns > 0
+        && slot.last_delivered_ns > 0
+        && frame.timestamp_ns > slot.last_delivered_ns
+        && frame.timestamp_ns.saturating_sub(slot.last_delivered_ns) < slot.min_interval_ns
+    {
+        return;
+    }
+    slot.last_delivered_ns = frame.timestamp_ns;
+    (slot.callback)(frame);
+}
+
+/// Start a throttled live camera analysis frame stream without interrupting preview.
+///
+/// Useful for on-device AprilTag / QR marker detection. Call [`stop_frame_stream`]
+/// when done, or dispose the [`CameraHandle`].
+pub fn start_frame_stream(
+    handle: &CameraHandle,
+    config: FrameStreamConfig,
+    callback: impl FnMut(CameraFrame) + Send + 'static,
+) -> Result<(), String> {
+    let max_fps = if config.max_fps.is_finite() && config.max_fps > 0.0 {
+        config.max_fps
+    } else {
+        10.0
+    };
+    let min_interval_ns = (1_000_000_000.0 / f64::from(max_fps)) as u64;
+    let normalized = FrameStreamConfig {
+        max_fps,
+        format: config.format,
+    };
+
+    frame_callbacks().lock().unwrap().insert(
+        handle.id,
+        FrameCallbackSlot {
+            min_interval_ns,
+            last_delivered_ns: 0,
+            callback: Box::new(callback),
+        },
+    );
+
+    #[cfg(target_os = "ios")]
+    let res = ios::start_frame_stream(handle, normalized);
+    #[cfg(target_os = "android")]
+    let res = android::start_frame_stream(handle, normalized);
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let res: Result<(), String> = {
+        let _ = normalized;
+        Err("camera is only available on iOS and Android".into())
+    };
+
+    if res.is_err() {
+        frame_callbacks().lock().unwrap().remove(&handle.id);
+    }
+    res
+}
+
+/// Stop the live camera analysis frame stream for `handle`.
+pub fn stop_frame_stream(handle: &CameraHandle) -> Result<(), String> {
+    frame_callbacks().lock().unwrap().remove(&handle.id);
+    #[cfg(target_os = "ios")]
+    {
+        ios::stop_frame_stream(handle)
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::stop_frame_stream(handle)
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let _ = handle;
+        Ok(())
+    }
+}
+
 /// Release camera resources.
 /// On iOS this can wait for video finalization; call it off the main thread.
 pub fn dispose(mut handle: CameraHandle) -> Result<(), String> {
+    let _ = stop_frame_stream(&handle);
     // Dispose preview platform view first
     if let Some(pv) = handle.preview_handle.take() {
         pv.dispose();
@@ -565,5 +717,35 @@ mod intrinsics_tests {
         let i = CameraIntrinsics::from_fov_and_size(0.0, 1920, 1080);
         assert_eq!(i.fx, 0.0);
         assert_eq!(i.width, 1920);
+    }
+
+    #[test]
+    fn frame_stream_dispatch_throttles_by_timestamp() {
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = count.clone();
+        let handle_id = 999_991;
+        frame_callbacks().lock().unwrap().insert(
+            handle_id,
+            FrameCallbackSlot {
+                min_interval_ns: 100_000_000, // 10 Hz
+                last_delivered_ns: 0,
+                callback: Box::new(move |_| {
+                    c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }),
+            },
+        );
+        let mk = |ts| CameraFrame {
+            width: 16,
+            height: 16,
+            bytes_per_row: 16,
+            format: FrameFormat::Grayscale8,
+            timestamp_ns: ts,
+            data: vec![0; 256],
+        };
+        dispatch_frame(handle_id, mk(1_000_000_000));
+        dispatch_frame(handle_id, mk(1_050_000_000)); // throttled (< 100ms)
+        dispatch_frame(handle_id, mk(1_100_000_000)); // delivered (== 100ms)
+        frame_callbacks().lock().unwrap().remove(&handle_id);
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 }

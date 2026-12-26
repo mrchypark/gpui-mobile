@@ -80,6 +80,11 @@ public final class GpuiCamera {
         volatile CaptureRequest.Builder previewRequestBuilder;
         ImageReader imageReader;
         volatile ImageReader photoReader;
+        volatile ImageReader analysisReader;
+        volatile boolean analysisEnabled;
+        volatile long analysisMinIntervalNs;
+        volatile long analysisLastDeliveredNs;
+        volatile int analysisFormat;
         MediaRecorder mediaRecorder;
         HandlerThread backgroundThread;
         Handler backgroundHandler;
@@ -766,9 +771,18 @@ public final class GpuiCamera {
             List<Surface> surfaces = new ArrayList<>();
             surfaces.add(session.previewSurface);
             surfaces.add(session.photoReader.getSurface());
+            Surface analysisSurface = (session.analysisEnabled && session.analysisReader != null)
+                ? session.analysisReader.getSurface()
+                : null;
+            if (analysisSurface != null) {
+                surfaces.add(analysisSurface);
+            }
 
             CaptureRequest.Builder builder = session.device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             builder.addTarget(session.previewSurface);
+            if (analysisSurface != null) {
+                builder.addTarget(analysisSurface);
+            }
             builder.set(CaptureRequest.CONTROL_AF_MODE,
                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             applyFlashMode(builder, session.flashMode);
@@ -965,6 +979,155 @@ public final class GpuiCamera {
             return null;
         }
     }
+
+    /**
+     * Start a throttled live camera analysis frame stream (Grayscale8 or NV21).
+     */
+    public static boolean startFrameStream(int handleId, float maxFps, int format) {
+        CameraSession session;
+        synchronized (sSessions) {
+            session = sSessions.get(handleId);
+        }
+        if (session == null || session.disposed) return false;
+        synchronized (session) {
+            closeAnalysisReader(session);
+            Size size = session.previewSize != null ? session.previewSize : new Size(640, 480);
+            int width = Math.max(1, size.getWidth());
+            int height = Math.max(1, size.getHeight());
+            ImageReader reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 2);
+            session.analysisFormat = (format == 2) ? 2 : 0;
+            session.analysisMinIntervalNs = maxFps > 0f ? (long) (1_000_000_000.0 / maxFps) : 0L;
+            session.analysisLastDeliveredNs = 0L;
+            final int id = handleId;
+            reader.setOnImageAvailableListener(r -> {
+                Image image = null;
+                try {
+                    image = r.acquireLatestImage();
+                    if (image == null || !session.analysisEnabled || session.disposed) return;
+                    long ts = image.getTimestamp();
+                    if (session.analysisMinIntervalNs > 0L
+                            && session.analysisLastDeliveredNs > 0L
+                            && ts > session.analysisLastDeliveredNs
+                            && (ts - session.analysisLastDeliveredNs) < session.analysisMinIntervalNs) {
+                        return;
+                    }
+                    session.analysisLastDeliveredNs = ts;
+                    Image.Plane[] planes = image.getPlanes();
+                    if (planes == null || planes.length == 0) return;
+                    int w = image.getWidth();
+                    int h = image.getHeight();
+                    if (session.analysisFormat == 2 && planes.length >= 3) {
+                        byte[] nv21 = extractNv21(planes, w, h);
+                        if (nv21 != null) {
+                            nativeOnCameraFrame(id, w, h, w, 2, ts, nv21);
+                        }
+                    } else {
+                        byte[] gray = extractLuma(planes[0], w, h);
+                        if (gray != null) {
+                            nativeOnCameraFrame(id, w, h, w, 0, ts, gray);
+                        }
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w(TAG, "Frame stream callback error", t);
+                } finally {
+                    if (image != null) image.close();
+                }
+            }, session.backgroundHandler);
+            session.analysisReader = reader;
+            session.analysisEnabled = true;
+            if (session.previewSurface != null && session.device != null) {
+                createCaptureSession(session);
+            }
+            return true;
+        }
+    }
+
+    public static void stopFrameStream(int handleId) {
+        CameraSession session;
+        synchronized (sSessions) {
+            session = sSessions.get(handleId);
+        }
+        if (session == null) return;
+        synchronized (session) {
+            boolean wasEnabled = session.analysisEnabled;
+            closeAnalysisReader(session);
+            if (wasEnabled && !session.disposed && session.previewSurface != null && session.device != null) {
+                createCaptureSession(session);
+            }
+        }
+    }
+
+    private static void closeAnalysisReader(CameraSession session) {
+        session.analysisEnabled = false;
+        ImageReader reader = session.analysisReader;
+        session.analysisReader = null;
+        if (reader != null) {
+            try { reader.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static byte[] extractLuma(Image.Plane yPlane, int width, int height) {
+        ByteBuffer buf = yPlane.getBuffer();
+        if (buf == null) return null;
+        int rowStride = yPlane.getRowStride();
+        int pixelStride = yPlane.getPixelStride();
+        byte[] out = new byte[width * height];
+        if (pixelStride == 1 && rowStride == width) {
+            buf.get(out, 0, out.length);
+            return out;
+        }
+        byte[] row = new byte[rowStride];
+        for (int r = 0; r < height; r++) {
+            int remaining = buf.remaining();
+            if (remaining <= 0) break;
+            int toRead = Math.min(rowStride, remaining);
+            buf.get(row, 0, toRead);
+            int dstOffset = r * width;
+            if (pixelStride == 1) {
+                System.arraycopy(row, 0, out, dstOffset, Math.min(width, toRead));
+            } else {
+                for (int c = 0; c < width && c * pixelStride < toRead; c++) {
+                    out[dstOffset + c] = row[c * pixelStride];
+                }
+            }
+        }
+        return out;
+    }
+
+    private static byte[] extractNv21(Image.Plane[] planes, int width, int height) {
+        byte[] y = extractLuma(planes[0], width, height);
+        if (y == null) return null;
+        int chromaH = height / 2;
+        int chromaW = width / 2;
+        byte[] out = new byte[width * height + chromaW * chromaH * 2];
+        System.arraycopy(y, 0, out, 0, y.length);
+        ByteBuffer uBuf = planes[1].getBuffer();
+        ByteBuffer vBuf = planes[2].getBuffer();
+        int uRow = planes[1].getRowStride();
+        int uPix = planes[1].getPixelStride();
+        int vRow = planes[2].getRowStride();
+        int vPix = planes[2].getPixelStride();
+        int dst = width * height;
+        for (int r = 0; r < chromaH; r++) {
+            for (int c = 0; c < chromaW; c++) {
+                int vIdx = r * vRow + c * vPix;
+                int uIdx = r * uRow + c * uPix;
+                out[dst++] = vIdx < vBuf.limit() ? vBuf.get(vIdx) : (byte) 128;
+                out[dst++] = uIdx < uBuf.limit() ? uBuf.get(uIdx) : (byte) 128;
+            }
+        }
+        return out;
+    }
+
+    private static native void nativeOnCameraFrame(
+        int handleId,
+        int width,
+        int height,
+        int bytesPerRow,
+        int format,
+        long timestampNs,
+        byte[] data
+    );
 
     private GpuiCamera() {}
 }

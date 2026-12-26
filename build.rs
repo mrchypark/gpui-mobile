@@ -49,4 +49,17 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }
+    println!("cargo:rerun-if-changed=src/packages/camera/GpuiCameraFrames.m");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios")
+        && std::env::var_os("CARGO_FEATURE_CAMERA").is_some()
+    {
+        cc::Build::new()
+            .file("src/packages/camera/GpuiCameraFrames.m")
+            .flag("-fobjc-arc")
+            .compile("gpui_camera_frames");
+        println!("cargo:rustc-link-lib=framework=AVFoundation");
+        println!("cargo:rustc-link-lib=framework=CoreMedia");
+        println!("cargo:rustc-link-lib=framework=CoreVideo");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+    }
 }

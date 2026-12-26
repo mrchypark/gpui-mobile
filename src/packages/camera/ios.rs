@@ -1272,6 +1272,81 @@ pub fn intrinsics(handle: &CameraHandle) -> Result<super::CameraIntrinsics, Stri
     }
 }
 
+extern "C" {
+    fn gpui_camera_start_frame_stream(
+        session_ptr: *mut std::ffi::c_void,
+        handle_id: usize,
+        max_fps: f32,
+        format: u32,
+    ) -> bool;
+    fn gpui_camera_stop_frame_stream(session_ptr: *mut std::ffi::c_void, handle_id: usize);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn gpui_camera_on_frame(
+    handle_id: usize,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+    format: u32,
+    timestamp_ns: u64,
+    data: *const u8,
+    len: usize,
+) {
+    if data.is_null() || len == 0 {
+        return;
+    }
+    let slice = std::slice::from_raw_parts(data, len);
+    super::dispatch_frame(
+        handle_id,
+        super::CameraFrame {
+            width,
+            height,
+            bytes_per_row,
+            format: super::FrameFormat::from_code(format),
+            timestamp_ns,
+            data: slice.to_vec(),
+        },
+    );
+}
+
+pub fn start_frame_stream(
+    handle: &CameraHandle,
+    config: super::FrameStreamConfig,
+) -> Result<(), String> {
+    let session_ptr =
+        retain_session_ptr(handle.id).ok_or_else(|| "Invalid camera handle".to_string())?;
+    let ok = unsafe {
+        let res = gpui_camera_start_frame_stream(
+            session_ptr.cast(),
+            handle.id,
+            config.max_fps,
+            config.format as u32,
+        );
+        release(session_ptr);
+        res
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err("Failed to attach AVCaptureVideoDataOutput to camera session".into())
+    }
+}
+
+pub fn stop_frame_stream(handle: &CameraHandle) -> Result<(), String> {
+    let session_ptr = retain_session_ptr(handle.id);
+    unsafe {
+        gpui_camera_stop_frame_stream(
+            session_ptr.map_or(std::ptr::null_mut(), |p| p.cast()),
+            handle.id,
+        );
+        if let Some(p) = session_ptr {
+            release(p);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

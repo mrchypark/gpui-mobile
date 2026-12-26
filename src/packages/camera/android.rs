@@ -395,6 +395,87 @@ pub fn intrinsics(handle: &CameraHandle) -> Result<super::CameraIntrinsics, Stri
     })
 }
 
+pub fn start_frame_stream(
+    handle: &CameraHandle,
+    config: super::FrameStreamConfig,
+) -> Result<(), String> {
+    jni_helpers::with_env(|env| {
+        let cls = jni_helpers::find_app_class(env, HELPER_CLASS)?;
+        let ok = env
+            .call_static_method(
+                &cls,
+                jni::jni_str!("startFrameStream"),
+                jni::jni_sig!("(IFI)Z"),
+                &[
+                    JValue::Int(handle.id as i32),
+                    JValue::Float(config.max_fps),
+                    JValue::Int(config.format as i32),
+                ],
+            )
+            .and_then(|v| v.z())
+            .map_err(|e| {
+                env.exception_clear();
+                e.to_string()
+            })?;
+        if ok {
+            Ok(())
+        } else {
+            Err("Failed to start Android camera frame stream".into())
+        }
+    })
+}
+
+pub fn stop_frame_stream(handle: &CameraHandle) -> Result<(), String> {
+    jni_helpers::with_env(|env| {
+        let cls = jni_helpers::find_app_class(env, HELPER_CLASS)?;
+        env.call_static_method(
+            &cls,
+            jni::jni_str!("stopFrameStream"),
+            jni::jni_sig!("(I)V"),
+            &[JValue::Int(handle.id as i32)],
+        )
+        .map_err(|e| {
+            env.exception_clear();
+            e.to_string()
+        })?;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_dev_gpui_mobile_GpuiCamera_nativeOnCameraFrame(
+    mut env: jni::EnvUnowned,
+    _class: jni::objects::JClass,
+    handle_id: jni::sys::jint,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+    bytes_per_row: jni::sys::jint,
+    format: jni::sys::jint,
+    timestamp_ns: jni::sys::jlong,
+    data: jni::objects::JByteArray,
+) {
+    let bytes = env
+        .with_env(|env| env.convert_byte_array(&data))
+        .into_outcome();
+    let jni::Outcome::Ok(bytes) = bytes else {
+        return;
+    };
+    if bytes.is_empty() || width <= 0 || height <= 0 {
+        return;
+    }
+    super::dispatch_frame(
+        handle_id as usize,
+        super::CameraFrame {
+            width: width as u32,
+            height: height as u32,
+            bytes_per_row: bytes_per_row.max(0) as u32,
+            format: super::FrameFormat::from_code(format.max(0) as u32),
+            timestamp_ns: timestamp_ns.max(0) as u64,
+            data: bytes,
+        },
+    );
+}
+
 pub fn dispose(handle: CameraHandle) -> Result<(), String> {
     jni_helpers::with_env(|env| {
         let cls = jni_helpers::find_app_class(env, HELPER_CLASS)?;
