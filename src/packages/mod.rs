@@ -60,6 +60,9 @@ pub mod location;
 #[cfg(feature = "ble")]
 pub mod ble;
 
+#[cfg(feature = "ar")]
+pub mod ar;
+
 #[cfg(feature = "audio")]
 pub mod audio;
 

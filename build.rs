@@ -62,4 +62,18 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=CoreVideo");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }
+    println!("cargo:rerun-if-changed=src/packages/ar/GpuiAr.m");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios")
+        && std::env::var_os("CARGO_FEATURE_AR").is_some()
+    {
+        cc::Build::new()
+            .file("src/packages/ar/GpuiAr.m")
+            .flag("-fobjc-arc")
+            .compile("gpui_ar");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=UIKit");
+        if std::env::var("CARGO_CFG_TARGET_ABI").as_deref() != Ok("sim") {
+            println!("cargo:rustc-link-lib=framework=ARKit");
+        }
+    }
 }
