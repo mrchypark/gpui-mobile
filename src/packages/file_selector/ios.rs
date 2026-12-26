@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::sync::mpsc;
 use std::sync::Once;
 
-#[path = "../permission_handler/ios_completion.rs"]
+#[path = "ios_completion.rs"]
 mod completion;
 #[path = "ios_delegate.rs"]
 mod delegate;

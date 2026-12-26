@@ -3,7 +3,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 use std::sync::{mpsc, Once};
 
-#[path = "../permission_handler/ios_completion.rs"]
+#[path = "../file_selector/ios_completion.rs"]
 mod completion;
 #[path = "../file_selector/ios_delegate.rs"]
 mod delegate;

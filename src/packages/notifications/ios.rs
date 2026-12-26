@@ -2,7 +2,7 @@ use super::Notification;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 
-#[path = "../permission_handler/ios_completion.rs"]
+#[path = "../file_selector/ios_completion.rs"]
 mod completion;
 
 #[link(name = "UserNotifications", kind = "framework")]

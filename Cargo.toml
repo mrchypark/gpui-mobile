@@ -23,38 +23,38 @@ default = ["url_launcher", "shared_preferences", "path_provider",
            "calendar", "deeplink", "microphone", "maps", "media_session",
            "secure_storage", "background"]
 url_launcher = []
-shared_preferences = []
-path_provider = []
-package_info = []
-device_info = []
-connectivity = []
-network_info = []
-vibration = []
-battery = []
-share = []
-sensors = []
+shared_preferences = ["gpui-plugins/shared_preferences"]
+path_provider = ["gpui-plugins/path_provider"]
+package_info = ["gpui-plugins/package_info"]
+device_info = ["gpui-plugins/device_info"]
+connectivity = ["gpui-plugins/connectivity"]
+network_info = ["gpui-plugins/network_info"]
+vibration = ["gpui-plugins/vibration"]
+battery = ["gpui-plugins/battery"]
+share = ["gpui-plugins/share"]
+sensors = ["gpui-plugins/sensors"]
 webview = []
 file_selector = []
 image_picker = []
 camera = []
-permission_handler = []
+permission_handler = ["gpui-plugins/permission_handler"]
 notifications = []
-location = []
-audio = []
+location = ["gpui-plugins/location"]
+audio = ["gpui-plugins/audio"]
 video_player = []
 clipboard = []
-local_auth = []
-in_app_review = []
-contacts = []
-maps_launcher = []
+local_auth = ["gpui-plugins/local_auth"]
+in_app_review = ["gpui-plugins/in_app_review"]
+contacts = ["gpui-plugins/contacts"]
+maps_launcher = ["gpui-plugins/maps_launcher"]
 maps = []
-calendar = []
+calendar = ["gpui-plugins/calendar"]
 deeplink = []
-microphone = []
-media_session = []
+microphone = ["gpui-plugins/microphone"]
+media_session = ["gpui-plugins/media_session"]
 secure_storage = []
-background = []
-ble = ["dep:btleplug", "dep:tokio"]
+background = ["gpui-plugins/background"]
+ble = ["gpui-plugins/ble"]
 ar = []
 
 [lib]
@@ -69,9 +69,7 @@ log          = { version = "0.4", features = ["kv_unstable_serde", "serde"] }
 parking_lot  = "0.13"
 futures      = "0.3"
 raw-window-handle = "0.6"
-# Android fixes live in the vendored source; crates.io packages would select =0.13.5.
-btleplug = { version = "=0.13.5", path = "src/packages/ble/vendor/btleplug-0.13.5", optional = true }
-tokio = { version = "1.53.1", features = ["rt", "time"], optional = true }
+gpui-plugins = { git = "https://github.com/mrchypark/gpui-plugins.git", rev = "81103b5efd690a7ca72121626d35da963fcb3b2e", default-features = false }
 
 # ── GPUI core crate (provides Platform trait, event types, geometry, etc.) ───
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false }

@@ -6,7 +6,7 @@ use objc2::{class, msg_send};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-#[path = "../audio/ios_loop.rs"]
+#[path = "ios_loop.rs"]
 mod ios_loop;
 
 /// Global storage for AVPlayer instances keyed by player ID.

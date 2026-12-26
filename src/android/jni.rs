@@ -794,6 +794,7 @@ pub fn set_host_activity(env: &mut jni::Env<'_>, activity: &JObject<'_>) -> Resu
     slot.current = Some(global);
     HOST_ACTIVITY_GENERATION.fetch_add(1, Ordering::AcqRel);
     drop(slot);
+    gpui_plugins::android_host::register_host(java_vm, activity_as_ptr);
     if let Err(error) = install_host_insets_observer(env, activity) {
         log::warn!("host insets observer installation failed: {error}");
     }
@@ -1952,6 +1953,7 @@ pub fn init_platform(app: &AndroidApp) -> PlatformSession {
     assert!(PLATFORM.lock().is_none());
     FOCUS_GENERATION.fetch_add(1, Ordering::AcqRel);
     *ANDROID_APP.lock() = Some(app.clone());
+    gpui_plugins::android_host::register_host(java_vm, activity_as_ptr);
     for flag in [
         &INIT_WINDOW_DONE,
         &NATIVE_INITIALIZED,
