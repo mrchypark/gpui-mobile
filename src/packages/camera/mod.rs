@@ -575,6 +575,7 @@ pub struct CameraFrame {
     pub data: Vec<u8>,
 }
 
+#[allow(dead_code)]
 struct FrameCallbackSlot {
     min_interval_ns: u64,
     last_delivered_ns: u64,

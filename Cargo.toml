@@ -1,12 +1,11 @@
 [package]
 name = "gpui-mobile"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["Balamurali Pandranki <balamurali@live.com>"]
 license = "GPL-3.0-or-later OR AGPL-3.0-or-later OR Apache-2.0"
 description = "Mobile platform support for GPUI — iOS (wgpu/Metal) and Android (wgpu/Vulkan)"
 repository = "https://github.com/mrchypark/gpui-mobile"
-homepage = "https://github.com/mrchypark/gpui-mobile"
 keywords = ["gui", "mobile", "ios", "android", "gpui"]
 categories = ["gui", "os"]
 readme = "README.md"
@@ -147,7 +146,7 @@ gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false, f
 # Cargo applies patches only from the application workspace root, and omits them
 # from published packages. Git consumers must repeat these patches.
 [patch.crates-io]
-gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "c625ef1aee383cf2078e9d9464ad0ef7cd6f1792" }
+gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "97be8a6db74bf1ec663beeb4aaf9a21935560d60" }
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 
