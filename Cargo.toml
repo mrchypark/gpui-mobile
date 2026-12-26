@@ -74,7 +74,7 @@ btleplug = { version = "=0.13.5", path = "src/packages/ble/vendor/btleplug-0.13.
 tokio = { version = "1.53.1", features = ["rt", "time"], optional = true }
 
 # ── GPUI core crate (provides Platform trait, event types, geometry, etc.) ───
-gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false }
+gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false }
 
 [build-dependencies]
 cc = "1"
@@ -97,7 +97,7 @@ libc                = "=0.2.191"
 accesskit_ios       = "=0.3.0"
 
 # wgpu renderer (Metal backend on iOS/Android)
-gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.23", features = ["font-kit"] }
+gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.24", features = ["font-kit"] }
 wgpu = "31.0.1"
 
 # Text / font stack
@@ -132,7 +132,7 @@ android_logger = "0.15"
 accesskit_android = { version = "0.10.0", features = ["embedded-dex"] }
 
 # wgpu renderer (Vulkan backend on Android)
-gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.23" }
+gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.24" }
 
 # rustc-hash is required by the PlatformKeyboardMapper trait signature
 rustc-hash = "2"
@@ -141,12 +141,12 @@ uuid       = { version = "1", features = ["v5"] }
 # ── dev ──────────────────────────────────────────────────────────────────────
 
 [dev-dependencies]
-gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false, features = ["test-support"] }
+gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, features = ["test-support"] }
 
 # Cargo applies patches only from the application workspace root, and omits them
 # from published packages. Git consumers must repeat these patches.
 [patch.crates-io]
-gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "97be8a6db74bf1ec663beeb4aaf9a21935560d60" }
+gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "ffb3de1db4c3475ee8754c38c0799bfb7f7c61a2" }
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 

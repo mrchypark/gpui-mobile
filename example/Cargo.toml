@@ -19,9 +19,9 @@ name = "gpui-example"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = { version = "=1.0.0", default-features = false, features = ["component", "gpui-fast"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["component", "gpui-fast"] }
 gpui-mobile = { path = ".." }
-gpui = { package = "gpui-fast", version = "=0.1.23", default-features = false }
+gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false }
 reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.15" }
 log = "0.4"
 
@@ -33,9 +33,9 @@ android_logger = "0.15"
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 
 [patch.crates-io]
-gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "c682f4ccc82eacb41ac22e20103def613f56259a" }
-gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "97be8a6db74bf1ec663beeb4aaf9a21935560d60" }
-gpui-fast-macos = { git = "https://github.com/mrchypark/gpui-fast", rev = "97be8a6db74bf1ec663beeb4aaf9a21935560d60" }
+gpui-base = { git = "https://github.com/mrchypark/gpui-kit", rev = "9f6fbff8ad51e7fd1fdff6ec4be387958b6b8810" }
+gpui-fast = { git = "https://github.com/mrchypark/gpui-fast", rev = "ffb3de1db4c3475ee8754c38c0799bfb7f7c61a2" }
+gpui-fast-macos = { git = "https://github.com/mrchypark/gpui-fast", rev = "ffb3de1db4c3475ee8754c38c0799bfb7f7c61a2" }
 
 [profile.release]
 opt-level = "z"
