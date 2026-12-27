@@ -2087,18 +2087,9 @@ impl IosWindowInner {
                 preferred_present_mode: None,
             };
 
-            // wgpu-hal 31.x probes Metal render ICBs during Adapter::open, which aborts on
-            // iOS Simulator's MTLSimDevice ("not supported in the simulator"). Setting
-            // STRICT_WEBGPU_COMPLIANCE skips the optional ICB lowering probe on simulator.
-            #[cfg(target_abi = "sim")]
-            let instance_flags =
-                wgpu::InstanceFlags::default() | wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
-            #[cfg(not(target_abi = "sim"))]
-            let instance_flags = wgpu::InstanceFlags::default();
-
             let metal_instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
                 backends: wgpu::Backends::METAL,
-                flags: instance_flags,
+                flags: wgpu::InstanceFlags::default(),
                 backend_options: wgpu::BackendOptions::default(),
                 memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
                 display: Some(Box::new(RawIosWindow {

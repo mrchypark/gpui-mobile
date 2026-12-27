@@ -10,6 +10,32 @@
 #import <TargetConditionals.h>
 #if TARGET_OS_SIMULATOR
 #include <dlfcn.h>
+#import <objc/runtime.h>
+
+// wgpu-hal 31.x probes Metal render ICBs during Adapter::open. Apple's
+// MTLSimDevice aborts inside newIndirectCommandBufferWithDescriptor:... instead
+// of returning nil, so return nil on simulator to let wgpu-hal fall back cleanly.
+static id GPUISimNilICB(id self, SEL _cmd, id desc, NSUInteger maxCount, NSUInteger opts) {
+    (void)self;
+    (void)_cmd;
+    (void)desc;
+    (void)maxCount;
+    (void)opts;
+    return nil;
+}
+
+static void GPUIPatchSimulatorMetalICB(void) {
+    id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    Class cls = dev ? object_getClass(dev) : NSClassFromString(@"MTLSimDevice");
+    if (!cls) {
+        return;
+    }
+    SEL sel = NSSelectorFromString(@"newIndirectCommandBufferWithDescriptor:maxCommandCount:options:");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        method_setImplementation(m, (IMP)GPUISimNilICB);
+    }
+}
 #endif
 
 // Define USE_GPUI_RUST to enable Rust GPUI integration
@@ -202,6 +228,9 @@ static void GPUIResumeFrames(void *context);
     // the callback that creates the Router with all screens + demos.
     // gpui_ios_run_demo() is defined in gpui-mobile and starts the run loop.
     NSLog(@"Starting GPUI app...");
+#if TARGET_OS_SIMULATOR
+    GPUIPatchSimulatorMetalICB();
+#endif
     gpui_ios_register_app();
     gpui_ios_run_demo();
     NSLog(@"GPUI app initialized");
