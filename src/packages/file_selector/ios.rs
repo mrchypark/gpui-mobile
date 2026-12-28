@@ -281,8 +281,8 @@ unsafe fn deliver_directory(urls: *mut AnyObject) -> Result<(), String> {
     }
     let url: *mut AnyObject = msg_send![urls, objectAtIndex: 0usize];
     let url = Retained::retain(url).ok_or("Directory picker returned no folder URL")?;
-    let started: bool = msg_send![&*url, startAccessingSecurityScopedResource];
-    if !started {
+    let started: objc2::runtime::Bool = msg_send![&*url, startAccessingSecurityScopedResource];
+    if !started.as_bool() {
         return Err("iOS did not grant access to the selected directory".into());
     }
     let path = match url_path(Retained::as_ptr(&url)) {
@@ -401,7 +401,7 @@ unsafe fn present_picker(picker: *mut AnyObject) -> Result<(), String> {
     }
     let _: () = msg_send![root_vc,
         presentViewController: picker,
-        animated: true,
+        animated: objc2::runtime::Bool::YES,
         completion: std::ptr::null::<AnyObject>()
     ];
     Ok(())

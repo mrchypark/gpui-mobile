@@ -26,11 +26,43 @@ extern "C" {}
 static REQUEST: request::Slot = request::Slot::new();
 
 fn set_result_channel() -> Result<request::Request<'static>, String> {
-    let main: Bool = unsafe { msg_send![class!(NSThread), isMainThread] };
-    if !main.as_bool() {
-        return Err("Call the iOS image picker on the main thread".into());
-    }
     REQUEST.begin()
+}
+
+struct MainThreadTask {
+    token: request::Token,
+    run: Box<dyn FnOnce(&request::Token) -> Result<(), String> + Send>,
+}
+
+unsafe extern "C" fn run_main_thread_task(context: *mut std::ffi::c_void) {
+    let MainThreadTask { token, run } = *Box::from_raw(context.cast::<MainThreadTask>());
+    if !token.is_open() {
+        return;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        objc2::rc::autoreleasepool(|_| run(&token))
+    }))
+    .unwrap_or_else(|_| Err("Picker presentation panicked".into()));
+    if let Err(error) = result {
+        token.finish(Err(error));
+    }
+}
+
+fn present_on_main_queue(
+    token: request::Token,
+    run: impl FnOnce(&request::Token) -> Result<(), String> + Send + 'static,
+) {
+    let task = Box::into_raw(Box::new(MainThreadTask {
+        token,
+        run: Box::new(run),
+    }));
+    unsafe {
+        crate::ios::dispatch_async_f(
+            crate::ios::dispatch_get_main_queue(),
+            task.cast(),
+            Some(run_main_thread_task),
+        );
+    }
 }
 
 // ── PHPicker delegate (iOS 14+ gallery picker) ─────────────────────────────
@@ -240,9 +272,53 @@ unsafe fn uiimage_jpeg_representation(image: *mut AnyObject, quality: f64) -> *m
 
 use crate::ios::util::nsstring;
 
+unsafe fn find_key_window(app: *mut AnyObject) -> *mut AnyObject {
+    let key_window: *mut AnyObject = msg_send![app, keyWindow];
+    if !key_window.is_null() {
+        return key_window;
+    }
+    let scenes: *mut AnyObject = msg_send![app, connectedScenes];
+    if !scenes.is_null() {
+        let all_scenes: *mut AnyObject = msg_send![scenes, allObjects];
+        if !all_scenes.is_null() {
+            let count: usize = msg_send![all_scenes, count];
+            for i in 0..count {
+                let scene: *mut AnyObject = msg_send![all_scenes, objectAtIndex: i];
+                if scene.is_null() {
+                    continue;
+                }
+                let is_window_scene: Bool =
+                    msg_send![scene, isKindOfClass: class!(UIWindowScene)];
+                if !is_window_scene.as_bool() {
+                    continue;
+                }
+                let windows: *mut AnyObject = msg_send![scene, windows];
+                if windows.is_null() {
+                    continue;
+                }
+                let w_count: usize = msg_send![windows, count];
+                for j in 0..w_count {
+                    let w: *mut AnyObject = msg_send![windows, objectAtIndex: j];
+                    if w.is_null() {
+                        continue;
+                    }
+                    let is_key: Bool = msg_send![w, isKeyWindow];
+                    if is_key.as_bool() {
+                        return w;
+                    }
+                }
+                if w_count > 0 {
+                    return msg_send![windows, objectAtIndex: 0usize];
+                }
+            }
+        }
+    }
+    std::ptr::null_mut()
+}
+
 unsafe fn present_vc(vc: *mut AnyObject) -> Result<(), String> {
     let app: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
-    let key_window: *mut AnyObject = msg_send![app, keyWindow];
+    let key_window = find_key_window(app);
     if key_window.is_null() {
         return Err("No key window available".into());
     }
@@ -256,7 +332,7 @@ unsafe fn present_vc(vc: *mut AnyObject) -> Result<(), String> {
     }
     let _: () = msg_send![root_vc,
         presentViewController: vc,
-        animated: true,
+        animated: Bool::YES,
         completion: std::ptr::null::<AnyObject>()
     ];
     Ok(())
@@ -318,8 +394,7 @@ fn pick_image_from_gallery(
     allow_multi: bool,
 ) -> Result<Vec<PickedFile>, String> {
     let rx = set_result_channel()?;
-
-    unsafe {
+    present_on_main_queue(rx.token.clone(), move |token| unsafe {
         // PHPickerConfiguration
         let config: *mut AnyObject = msg_send![class!(PHPickerConfiguration), alloc];
         let config: *mut AnyObject = msg_send![config, init];
@@ -346,12 +421,12 @@ fn pick_image_from_gallery(
         let delegate_cls = phpicker_delegate_class();
         let delegate: *mut AnyObject = msg_send![delegate_cls, alloc];
         let delegate: *mut AnyObject = msg_send![delegate, init];
-        delegate::bind(picker, delegate, rx.token.clone())?;
+        delegate::bind(picker, delegate, token.clone())?;
 
         let presented = present_vc(picker);
         let _: () = msg_send![picker, release];
-        presented?;
-    }
+        presented
+    });
 
     match completion::wait(&rx.receiver)? {
         Ok(paths) if !allow_multi && paths.len() > 1 => {
@@ -368,8 +443,7 @@ fn pick_image_from_gallery(
 
 fn pick_video_from_gallery() -> Result<Option<PickedFile>, String> {
     let rx = set_result_channel()?;
-
-    unsafe {
+    present_on_main_queue(rx.token.clone(), move |token| unsafe {
         // PHPickerConfiguration
         let config: *mut AnyObject = msg_send![class!(PHPickerConfiguration), alloc];
         let config: *mut AnyObject = msg_send![config, init];
@@ -389,12 +463,12 @@ fn pick_video_from_gallery() -> Result<Option<PickedFile>, String> {
         let delegate_cls = phpicker_delegate_class();
         let delegate: *mut AnyObject = msg_send![delegate_cls, alloc];
         let delegate: *mut AnyObject = msg_send![delegate, init];
-        delegate::bind(picker, delegate, rx.token.clone())?;
+        delegate::bind(picker, delegate, token.clone())?;
 
         let presented = present_vc(picker);
         let _: () = msg_send![picker, release];
-        presented?;
-    }
+        presented
+    });
 
     match completion::wait(&rx.receiver)? {
         Ok(paths) if paths.is_empty() => Ok(None),
@@ -412,8 +486,8 @@ fn pick_from_camera(
     video: bool,
 ) -> Result<Option<PickedFile>, String> {
     let rx = set_result_channel()?;
-
-    unsafe {
+    let preferred_camera = options.preferred_camera;
+    present_on_main_queue(rx.token.clone(), move |token| unsafe {
         // Check if camera is available
         let source_type: i64 = 1; // UIImagePickerControllerSourceTypeCamera
         let available: Bool =
@@ -438,7 +512,7 @@ fn pick_from_camera(
         }
 
         // Set camera device
-        let camera_device: i64 = match options.preferred_camera {
+        let camera_device: i64 = match preferred_camera {
             CameraDevice::Rear => 0,  // UIImagePickerControllerCameraDeviceRear
             CameraDevice::Front => 1, // UIImagePickerControllerCameraDeviceFront
         };
@@ -448,12 +522,12 @@ fn pick_from_camera(
         let delegate_cls = uipicker_delegate_class();
         let delegate: *mut AnyObject = msg_send![delegate_cls, alloc];
         let delegate: *mut AnyObject = msg_send![delegate, init];
-        delegate::bind(picker, delegate, rx.token.clone())?;
+        delegate::bind(picker, delegate, token.clone())?;
 
         let presented = present_vc(picker);
         let _: () = msg_send![picker, release];
-        presented?;
-    }
+        presented
+    });
 
     match completion::wait(&rx.receiver)? {
         Ok(paths) if paths.is_empty() => Ok(None),
