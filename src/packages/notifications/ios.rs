@@ -293,7 +293,7 @@ pub(super) fn show_system(notification: &gpui::SystemNotification) -> Result<(),
         let category: *mut AnyObject = msg_send![class!(UNNotificationCategory),
             categoryWithIdentifier: nsstring(&category_id), actions: actions,
             intentIdentifiers: empty, options: 0usize];
-        let _: () = msg_send![category, retain];
+        let _: *mut AnyObject = msg_send![category, retain];
         let category_address = category as usize;
         let center_address = notification_center() as usize;
         let category_name = category_id.clone();

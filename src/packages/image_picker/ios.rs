@@ -156,12 +156,16 @@ extern "C" fn phpicker_did_finish(
                         let _ = sender.send(result);
                     });
                 let progress: *mut AnyObject = msg_send![provider, loadFileRepresentationForTypeIdentifier: uti, completionHandler: &*block];
-                let _: () = msg_send![progress, retain];
-                let result = completion::wait_cancellable(&receiver, || token.is_open());
-                if result.is_err() {
-                    let _: () = msg_send![progress, cancel];
+                if !progress.is_null() {
+                    let _: *mut AnyObject = msg_send![progress, retain];
                 }
-                let _: () = msg_send![progress, release];
+                let result = completion::wait_cancellable(&receiver, || token.is_open());
+                if !progress.is_null() {
+                    if result.is_err() {
+                        let _: () = msg_send![progress, cancel];
+                    }
+                    let _: () = msg_send![progress, release];
+                }
                 for path in result??.take() {
                     imported.push(path);
                 }
