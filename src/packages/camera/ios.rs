@@ -229,7 +229,7 @@ extern "C" fn photo_did_finish(
                 let file_name = format!("camera_{}.jpg", uuid_str);
                 let file_path = std::env::temp_dir().join(&file_name);
                 let ns_path = nsstring(&file_path.to_string_lossy());
-                let wrote: Bool = msg_send![jpeg_data, writeToFile: ns_path, atomically: true];
+                let wrote: Bool = msg_send![jpeg_data, writeToFile: ns_path, atomically: Bool::YES];
 
                 if wrote.as_bool() {
                     // Get dimensions from CGImage

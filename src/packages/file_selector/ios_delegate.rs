@@ -132,7 +132,7 @@ pub unsafe fn dismiss(
         }
     });
     let _: () = msg_send![picker,
-        dismissViewControllerAnimated: animated,
+        dismissViewControllerAnimated: objc2::runtime::Bool::new(animated),
         completion: &*done
     ];
 }

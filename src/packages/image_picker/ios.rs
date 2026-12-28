@@ -241,7 +241,7 @@ unsafe extern "C" fn uipicker_did_finish(
             .into_owned();
         let mut imported = request::Imports::new();
         imported.push(path.clone()); // RAII reclaims partial file and directory on every error.
-        let wrote: Bool = msg_send![data, writeToFile: nsstring(&path), atomically: true];
+        let wrote: Bool = msg_send![data, writeToFile: nsstring(&path), atomically: Bool::YES];
         if !wrote.as_bool() {
             return Err("Cannot save camera image".into());
         }

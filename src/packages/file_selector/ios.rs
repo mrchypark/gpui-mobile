@@ -462,7 +462,7 @@ fn prepare_picker(options: &OpenFileOptions, multiple: bool) -> Result<PreparedP
 
         let picker: *mut AnyObject = msg_send![class!(UIDocumentPickerViewController), alloc];
         let picker: *mut AnyObject =
-            msg_send![picker, initForOpeningContentTypes: content_types, asCopy: false];
+            msg_send![picker, initForOpeningContentTypes: content_types, asCopy: objc2::runtime::Bool::NO];
         if picker.is_null() {
             return Err("Failed to create UIDocumentPickerViewController".into());
         }
